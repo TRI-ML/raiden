@@ -8,7 +8,6 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import quote
 
 import cv2
 import rerun as rr
@@ -206,17 +205,9 @@ class CalibrationPoseRecorder:
                     cam.grab()
 
     def _rerun_stream(self) -> None:
-        rr.init("raiden_calibration")
-        grpc_port = 9878
-        web_port = 9877
-        server_uri = rr.serve_grpc(grpc_port=grpc_port)
-        rr.serve_web_viewer(web_port=web_port, open_browser=False)
-        viewer_url = f"http://localhost:{web_port}?url={quote(server_uri, safe='')}"
-        print(f"\nRerun viewer:    {viewer_url}")
-        print(
-            f"SSH tunnel:      ssh -L {web_port}:localhost:{web_port} -L {grpc_port}:localhost:{grpc_port} <host>"
-        )
-        print()
+        from raiden.viz_utils import start_web_viewer
+
+        start_web_viewer("raiden_calibration", web_port=9877, grpc_port=9878)
         frame_idx = 0
         while not self._rerun_stop_event.is_set():
             # Drain the camera buffer by grabbing at full rate, but only log once per second.

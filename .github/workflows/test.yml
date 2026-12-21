@@ -1,0 +1,58 @@
+name: Test
+
+# Installs Raiden exactly as the installation guide does (uv sync from the
+# lockfile, Git LFS on, submodules) and runs the test suite. No hardware and no
+# GPU are needed: the tests use fakes for arms, cameras and controllers.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 9 * * 1" # Mondays: a fresh install with no cache, as a new user sees it
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: true
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: ${{ github.event_name != 'schedule' }}
+      - name: System libraries
+        # rd defaults MUJOCO_GL to egl on Linux (raiden/cli.py), so importing it
+        # needs libEGL.so.1. Desktop Ubuntu has it; the runner image does not.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1
+      - name: Install (uv sync --locked)
+        run: uv sync --locked
+      - name: Tests
+        run: uv run pytest -q
+      - name: The rd entry point starts
+        run: uv run rd --help
+
+  pyright:
+    # A report, not a gate yet (see CONTRIBUTING.md): findings show as a warning
+    # on the step and the job stays green.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # No LFS: type checking never reads the weights, and each LFS checkout
+      # downloads about 260 MB.
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: pyright (report only)
+        continue-on-error: true
+        run: uv run pyright

@@ -1,0 +1,15 @@
+{
+ "repo": "TRI-ML/raiden-sim",
+ "commit": "6196eee4a3785b0558bfb7f44d7bf4eea0b4b306",
+ "path": "docs/guide",
+ "files": {
+  "images/finray_wrap.jpg": "754b3e7a3dd88a07721ac26268f749f670c60ceaee1680d850f7a1b0b1d87faa",
+  "index.md": "d7a33888611190d29d79a686d5c78f9ccddb0e7061b8f3f5f3c07eb5694e53c9",
+  "policies.md": "dbef2e1d3deb60fdd6e73f20ff9cd9f6bc303ca1b6f3bab5af131f5d7e44a2bc",
+  "real-to-sim.md": "932ff085d2ab087e9a63cd7c1052d22704ca037ca3ca78783f7014f929233808",
+  "rendering.md": "2fe4992563b1fe3cb048864d8fc3dc9f0c1eebadf05ff492a549d97ae24439f4",
+  "reproducibility.md": "5e604b08f19cee4cedbefe9dcab138cd9bb9e901f1484efd14573911d602aed4",
+  "station.md": "8cd0aaabd4928d4ef1798ed1eb33e810b9d57777028fec0041701e468e522c68",
+  "tasks.md": "bbdc9e028500bb093112bfe8a9a458d7a5b9c7848fb19f5f9a2744ec64d20822"
+ }
+}

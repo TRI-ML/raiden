@@ -1,0 +1,7 @@
+# Optional: `uv tool run pre-commit install`. CI enforces the same checks.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.0 # keep in step with the ruff pin in pyproject.toml and CI
+    hooks:
+      - id: ruff-format
+      - id: ruff

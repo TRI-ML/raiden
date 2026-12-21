@@ -139,3 +139,8 @@ data/
 third_party/Fast-FoundationStereo/
 config/
 weights/
+
+# Collected episode data. The `data/` rule above matches only a directory named
+# exactly `data`, so per-task collection dirs such as data_<task>/ would be
+# untracked AND unignored: one `git add -A` away from entering history.
+data_*/

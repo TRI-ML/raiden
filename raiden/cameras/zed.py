@@ -15,6 +15,15 @@ import pyzed.sl as sl
 
 from .base import Camera, CameraFrame
 
+# String -> SVO2 codec. "lossless" is PNG/ZSTD CPU-based (every pixel preserved,
+# ~42% of RAW); H264/H265 are GPU-based and ~1% of RAW but lossy. Default stays
+# H264 so existing teleop recordings are byte-for-byte unchanged.
+_SVO_COMPRESSION = {
+    "h264": sl.SVO_COMPRESSION_MODE.H264,
+    "h265": sl.SVO_COMPRESSION_MODE.H265,
+    "lossless": sl.SVO_COMPRESSION_MODE.LOSSLESS,
+}
+
 
 class ZedCamera(Camera):
     """ZED camera – records to .svo2"""
@@ -50,14 +59,22 @@ class ZedCamera(Camera):
     # Live recording
     # ------------------------------------------------------------------
 
-    def open(self) -> None:
-        """Open live camera. Depth is disabled to reduce recording overhead."""
+    def open(self, enable_depth: bool = False) -> None:
+        """Open live camera.
+
+        Args:
+            enable_depth: If True, enable NEURAL_LIGHT depth sensing.
+        """
         init_params = sl.InitParameters()
         init_params.set_from_serial_number(self._serial)
         init_params.camera_resolution = sl.RESOLUTION.HD720
         init_params.camera_fps = self._fps
-        init_params.depth_mode = sl.DEPTH_MODE.NONE
+        init_params.depth_mode = (
+            sl.DEPTH_MODE.NEURAL_LIGHT if enable_depth else sl.DEPTH_MODE.NONE
+        )
         init_params.coordinate_units = sl.UNIT.METER
+        if enable_depth:
+            init_params.depth_minimum_distance = 0.1
 
         status = self._camera.open(init_params)
         if status != sl.ERROR_CODE.SUCCESS:
@@ -66,17 +83,24 @@ class ZedCamera(Camera):
                 f"(serial: {self._serial}): {status}"
             )
         self._is_open = True
-        self._has_depth = False
+        self._has_depth = enable_depth
 
     def close(self) -> None:
         if self._is_open:
             self._camera.close()
             self._is_open = False
 
-    def start_recording(self, path: Path) -> None:
-        """Enable SVO2 recording. Every subsequent grab() writes a frame."""
+    def start_recording(self, path: Path, *, compression: Optional[str] = None) -> None:
+        """Enable SVO2 recording. Every subsequent grab() writes a frame.
+
+        ``compression`` picks the SVO2 codec: None/"h264" (default, unchanged),
+        "h265", or "lossless" (PNG/ZSTD, mathematically lossless — larger files
+        but preserves every pixel for training).
+        """
         params = sl.RecordingParameters()
-        params.compression_mode = sl.SVO_COMPRESSION_MODE.H264
+        params.compression_mode = _SVO_COMPRESSION.get(
+            (compression or "h264").lower(), sl.SVO_COMPRESSION_MODE.H264
+        )
         params.video_filename = str(path)
         status = self._camera.enable_recording(params)
         if status != sl.ERROR_CODE.SUCCESS:

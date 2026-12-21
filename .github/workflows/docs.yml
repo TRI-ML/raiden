@@ -3,6 +3,7 @@ name: Deploy docs to GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -11,7 +12,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -27,14 +28,20 @@ jobs:
       - name: Install doc dependencies
         run: pip install "mkdocs>=1.5,<2.0" "mkdocs-material>=9.0" "mkdocstrings[python]>=0.24" "numpy>=1.24"
 
+      - name: Check the Simulation pages copied from raiden-sim
+        run: python scripts/sync_sim_docs.py --check
+
       - name: Build HTML docs
         run: mkdocs build --strict
 
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: site
 
+  # Pull requests only build (strict); main publishes.
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     environment:

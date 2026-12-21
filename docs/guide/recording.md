@@ -1,4 +1,19 @@
-# Recording demonstrations
+# Teleoperation and recording
+
+Practice with `rd teleop` first: the followers track your
+[controller](controllers/index.md), nothing is saved, and the controller's
+start button (or **q**) sends the arms home and exits. `--visualize` opens a
+Rerun viewer with the camera panels and the robot's contour overlay from the
+calibration; `--3d` adds the 3D scene.
+
+--8<-- "assets/fig/record_flow.svg"
+
+*A session is a loop of takes. An unmarked take stays pending; the pedal or Ctrl-C during a take is the soft stop.*
+
+```bash
+rd teleop
+rd teleop --control spacemouse --visualize
+```
 
 ## Overview
 
@@ -6,7 +21,7 @@ The `rd record` command records a full teleoperation demonstration:
 
 - **Camera data** at 30 fps - ZED cameras write `.svo2` files; RealSense
   cameras write `.bag` files. Both formats store the raw sensor stream
-  (stereo pair + depth) and are converted to a structured dataset afterwards
+  (stereo pair + depth) and are converted to a LeRobot dataset afterwards
   with `rd convert`.
 - **Robot joint data** at ~100 Hz - both leader and follower joint positions
   and velocities are saved to `robot_data.npz`. Robot timestamps are recorded
@@ -22,8 +37,8 @@ The `rd record` command records a full teleoperation demonstration:
     in `metadata.json` as `realsense_clock_offsets`. The converter applies this
     offset automatically as a fallback for older firmware.
 
-All data for one recording episode lands in a single timestamped directory
-under the output folder.
+Each episode lands in its own numbered folder under `data/raw/<task>/`
+([Data layout](data.md)).
 
 ## Single-arm vs bimanual
 
@@ -37,25 +52,22 @@ In single-arm mode the active arm is always named **left** for consistency.
 All poses and extrinsics are expressed in the **left-arm base frame** - this
 convention applies in both bimanual and single-arm setups.
 
-## Thread layout
-
-| Thread | Purpose |
-|---|---|
-| `teleop-right` | Follower-right mirrors leader-right at 100 Hz (runs for whole session) |
-| `teleop-left` | Follower-left mirrors leader-left at 100 Hz (runs for whole session) |
-| `camera-<name>` | One per camera; calls `camera.grab()` in a tight loop (SDK limits to 30 fps); active only during an episode |
-| `robot-recorder` | Reads all joint observations at ~100 Hz and timestamps each sample using `camera.get_current_timestamp_ns()` (ZED SDK clock); active only during an episode |
-
 ## Output layout
 
 ```
-<output_dir>/<task>_<timestamp>/
-    metadata.json        # task name, duration, fps statistics
-    robot_data.npz       # joint positions and velocities for all arms
+data/raw/<task>/0000/            # one numbered folder per episode
+    metadata.json                # task, teacher, status, station, control, gripper, camera config, fps
+    robot_data.npz               # joint positions and velocities for all arms
+    calibration_results.json     # copy of the calibration in force
     cameras/
         scene_camera.svo2
         left_wrist_camera.svo2
         right_wrist_camera.svo2
+    tactile/                     # only with tactile sensors (see Tactile sensors)
+        left_gripper_left/
+            tactile.npz
+            manifest.json
+            take.json
 ```
 
 ### `robot_data.npz` keys
@@ -64,12 +76,12 @@ Each robot arm contributes keys of the form `<arm>_<field>`, e.g.:
 
 | Key | Shape | Description |
 |---|---|---|
-| `timestamps` | `(N,)` int64 | Absolute nanosecond timestamps from the ZED SDK clock. Directly comparable with the `timestamps.npy` files written by `rd convert`. |
-| `leader_r_joint_pos` | `(N, 6)` float32 | Leader-right joint positions (rad) |
-| `leader_r_joint_vel` | `(N, 6)` float32 | Leader-right joint velocities (rad/s) |
-| `follower_r_joint_pos` | `(N, 7)` float32 | Follower-right joint positions including gripper (rad) |
-| `follower_r_joint_vel` | `(N, 7)` float32 | Follower-right joint velocities (rad/s) |
-| `follower_l_joint_pos` | `(N, 7)` float32 | Follower-left joint positions including gripper (rad) |
+| `timestamps` | `(N,)` int64 | Nanosecond timestamps, on the same clock as the cameras' capture times. |
+| `follower_<r,l>_joint_pos`, `_joint_vel`, `_joint_eff` | `(N, 6)` | Follower arm joints: position (rad), velocity (rad/s), effort. |
+| `follower_<r,l>_gripper_pos`, `_gripper_vel`, `_gripper_eff` | `(N, 1)` | Follower gripper. |
+| `follower_<r,l>_joint_pos_7d` | `(N, 7)` float32 | Arm joints and gripper, measured. |
+| `follower_<r,l>_joint_cmd` | `(N, 7)` float32 | Arm joints and gripper, commanded (`rd convert` stores it as `action`). |
+| `leader_<r,l>_joint_pos`, `_joint_vel`, `_joint_eff` | `(N, 6)` | Leader arms, with leader-arm control only. |
 
 ## Usage
 
@@ -83,83 +95,92 @@ rd record --control spacemouse
 # Single arm with SpaceMouse
 rd record --control spacemouse --arms single
 
+# VR hand controllers (a Meta Quest by default; see Controllers)
+rd record --control vr
+
 # Upload to S3 after each episode
 rd record --s3-bucket my-robot-data --s3-prefix demonstrations
 
 # Store data in a custom root directory (default: ./data)
 rd record --data-dir /mnt/storage/robot_data
+
+# Record without the tactile sensors, even when tactile.json exists
+rd record --no-tactile
+
+# Show every tactile pad live while recording
+rd record --tactile-preview
 ```
 
 Episodes are written to `<data-dir>/raw/<task_name>/`.
 
-!!! warning "Gripper — Risk of Mechanical Damage"
-    The follower gripper position is mapped directly from the leader trigger
-    (0 → open, 1 → closed).  **Fully depressing the trigger drives the fingers
-    to their hard stop and can break the gripper.**  Do not hold the trigger
-    fully depressed.  See [Safety](safety.md#gripper-control) for details.
+With [tactile sensors](tactile/index.md) set up, `rd record` starts them with the
+cameras and records them in every episode.
 
-During the session:
-
-- Press the **button on any leader arm** to start an episode; press it again
-  to stop and save.
-- After each episode, press the **leader button** again to start the next one,
-  or press **`q`** to end the session.
-- Press the **left foot pedal** (if connected) to trigger a soft e-stop
-  **during recording**: all arms freeze for 5 seconds, then return to home and
-  the session exits. The current episode is saved as incomplete. The e-stop is
-  only active while an episode is recording — pressing the left pedal before
-  recording starts will begin the episode instead. See
-  [Soft E-Stop](hardware.md#soft-e-stop) for hardware details.
-- Press **Ctrl-C** for an immediate emergency stop.
+During the session, start, stop and mark takes with the controller's buttons or
+the foot pedals ([Controls while recording](controllers/index.md#controls-while-recording));
+press **q** between takes to end the session. While an episode is recording,
+the left pedal and **Ctrl-C** are the [soft e-stop](safety.md#soft-e-stop): the
+arms hold for 5 s, return home and the session ends with the episode saved as
+incomplete. Do not hold a trigger fully depressed: it drives the gripper to its
+hard stop ([Safety](safety.md#gripper-control)).
 
 ## Marking demonstrations
 
-At the end of each episode, mark it as success or failure using the teaching
-hardware. Only successful demonstrations are included when you run `rd convert`.
-
-| Input | Action |
-|---|---|
-| Leader button / left foot pedal | Start or stop recording |
-| Top leader button / middle foot pedal | Mark as **Success** |
-| Bottom leader button / right foot pedal | Mark as **Failure** |
-
-If no mark is given, the status stays `pending`. You can correct it later in
-the [console](console.md).
+At the end of each episode, mark it as success or failure with the controller's
+buttons, the foot pedals, or **Enter** (success) / **f** (failure) at the prompt (see
+[Controls while recording](controllers/index.md#controls-while-recording)). Only
+successful demonstrations are included when you run `rd convert`. If no mark is given
+within 30 seconds, the status stays `pending`. You can correct it later in the
+[console](console.md).
 
 After recording, convert the raw camera files with [rd convert](conversion.md).
 
 ## Uploading to S3
 
-Pass `--s3-bucket` to automatically upload each episode to S3 immediately
-after it is saved:
+Set an S3 bucket to automatically upload each episode to S3 immediately
+after it is saved — either via `--s3-bucket` or the `RAIDEN_S3_BUCKET`
+environment variable (set once per station; see below):
 
 ```bash
-rd record --s3-bucket my-robot-data
+rd record --s3-bucket my-robot-data    # explicit
+rd record                              # uses RAIDEN_S3_BUCKET if set
 ```
 
-By default episodes are uploaded under the `demonstrations/` prefix. Override
-with `--s3-prefix`:
+The local `data/raw/` tree is mirrored on S3 **stage-first** under one base prefix.
+Recordings go under the `raw` stage:
+
+```
+<prefix>/raw/<task>/<station>_<timestamp>/<file>
+```
+
+The S3 folder is named from the recording's own metadata — the **station
+(machine) name** plus the recording timestamp — rather than the local episode
+counter (`0000`, `0001`, …). Local counters are per-machine, so naming the S3
+folder after them would make two stations recording the same task overwrite
+each other; `<station>_<timestamp>` is unique across machines. For example:
+
+```
+demonstrations/raw/pick_purrito/russet_2026-03-12T22-00-00.123456/metadata.json
+demonstrations/raw/pick_purrito/russet_2026-03-12T22-00-00.123456/robot_data.npz
+demonstrations/raw/pick_purrito/russet_2026-03-12T22-00-00.123456/cameras/scene_camera.svo2
+```
+
+The base prefix defaults to `demonstrations`. Override it with `--s3-prefix`,
+or set it (and the bucket) once via environment variables:
 
 ```bash
-rd record --s3-bucket my-robot-data --s3-prefix pick_purrito/session_01
+export RAIDEN_S3_BUCKET=s3://my-robot-data/demonstrations  # bucket + base
+# or set them separately:
+export RAIDEN_S3_BUCKET=my-robot-data
+export RAIDEN_S3_BASE_PREFIX=demonstrations
 ```
 
-Each episode directory is uploaded recursively. The S3 key for each file is:
-
-```
-<prefix>/<episode_dir_name>/<file>
-```
-
-For example, with `--s3-prefix demonstrations` and episode directory
-`pick_purrito_20260312_220000`:
-
-```
-demonstrations/pick_purrito_20260312_220000/metadata.json
-demonstrations/pick_purrito_20260312_220000/robot_data.npz
-demonstrations/pick_purrito_20260312_220000/cameras/scene_camera.svo2
-demonstrations/pick_purrito_20260312_220000/cameras/left_wrist_camera.svo2
-demonstrations/pick_purrito_20260312_220000/cameras/right_wrist_camera.svo2
-```
+Each recording's `metadata.json` also logs the teacher, status, station,
+control method, [gripper](assembly.md#grippers) and camera config, so a
+recording on S3 is self-describing and can be discovered
+and re-imported on any machine (see the [console](console.md) **Sync S3**
+action). To upload recordings you already have locally rather than at record
+time, use [`rd upload`](#uploading-existing-recordings).
 
 **Credentials** — Raiden uses the standard AWS credential chain via `boto3`.
 Configure credentials with any of the usual methods before recording:
@@ -173,6 +194,25 @@ export AWS_DEFAULT_REGION=us-east-1
 # Option B — AWS CLI profile
 aws configure
 ```
+
+### Uploading existing recordings
+
+If you recorded without an S3 bucket configured, upload the local recordings later with
+`rd upload`. It mirrors `<data-dir>/raw/` to the same stage-first layout as
+record-time uploads, skips files already on S3 (so it resumes cheaply), and
+tags each matching demonstration's S3 location in the database:
+
+```bash
+rd upload                               # uses RAIDEN_S3_BUCKET
+rd upload --bucket my-robot-data        # or pass the bucket explicitly
+rd upload --data-dir /path/to/data      # upload from a different data root
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--data-dir` | `data` | Root data directory; uploads from `<data-dir>/raw/<task>/` |
+| `--bucket` | `RAIDEN_S3_BUCKET` | S3 bucket (accepts an `s3://bucket/base` URI) |
+| `--prefix` | `RAIDEN_S3_BASE_PREFIX` | S3 base prefix (`demonstrations` if unset) |
 
 ## RealSense bag file size
 

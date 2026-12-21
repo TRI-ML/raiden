@@ -37,6 +37,15 @@ class SpaceMouseInterface(TeleopInterface):
     # ------------------------------------------------------------------
 
     def open(self) -> None:
+        # Compile the IK now, before any arm's motor threads start: compiling holds the GIL
+        # for seconds, long enough for the motors' CAN watchdog to fire ("loss
+        # communication"). Every episode reuses it (as the VR interface does).
+        from raiden.robot.controller import compile_teleop_ik
+
+        print("  - Compiling the IK before the arms start...", flush=True)
+        self._ik = compile_teleop_ik()
+        print("  ✓ IK compiled")
+
         self._pedal_trigger = threading.Event()
         self._pedal_success = threading.Event()
         self._pedal_failure = threading.Event()
@@ -71,7 +80,7 @@ class SpaceMouseInterface(TeleopInterface):
     # ------------------------------------------------------------------
 
     def setup(self, robot_controller) -> None:
-        robot_controller.warmup_spacemouse_ik()
+        robot_controller.warmup_spacemouse_ik(compiled=getattr(self, "_ik", None))
         robot_controller.attach_spacemice(self._path_r, self._path_l)
 
     def start(self, robot_controller) -> None:

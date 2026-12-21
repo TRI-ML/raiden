@@ -1,0 +1,69 @@
+<figure class="rd-figure">
+<svg class="rd-fig" viewBox="0 0 2044 2130" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Side view of the YAM wrist and gripper with the flange, the TCP and the fingertips dimensioned">
+<style>
+.rd-fig .t{font-family:var(--rd-mono);font-size:26px;fill:var(--rd-ink);letter-spacing:.06em;text-transform:uppercase}
+.rd-fig .lb{font-family:var(--rd-mono);font-size:24px;fill:var(--rd-ink);letter-spacing:.04em}
+.rd-fig .lb-d{font-family:var(--rd-ui);font-size:23px;fill:var(--rd-dim)}
+.rd-fig .lb-r{fill:var(--rd-red)}
+.rd-fig .ln{stroke:var(--rd-ink);stroke-width:2.2;fill:none;stroke-linecap:round}
+.rd-fig .ln-d{stroke:var(--rd-dim);stroke-width:2;fill:none;stroke-dasharray:8 7;stroke-linecap:round}
+.rd-fig .ln-r{stroke:var(--rd-red);stroke-width:2.4;fill:none}
+.rd-fig .ax{stroke:var(--rd-dim);stroke-width:1.6;fill:none;stroke-dasharray:3 9;stroke-linecap:round}
+.rd-fig .dim{stroke:var(--rd-ink);stroke-width:1.8;fill:none}
+.rd-fig .dim-r{stroke:var(--rd-red);stroke-width:1.8;fill:none}
+.rd-fig .pt{fill:var(--rd-red);stroke:#f2f1ed;stroke-width:2.5}
+.rd-fig .pt-o{fill:#f2f1ed;stroke:var(--rd-dim);stroke-width:2.5}
+.rd-fig .img-dark{display:none}
+[data-md-color-scheme="slate"] .rd-fig .img-light{display:none}
+[data-md-color-scheme="slate"] .rd-fig .img-dark{display:inline}
+[data-md-color-scheme="slate"] .rd-fig .pt,[data-md-color-scheme="slate"] .rd-fig .pt-o{stroke:#1c1d22}
+[data-md-color-scheme="slate"] .rd-fig .pt-o{fill:#1c1d22}
+</style>
+<text x="0" y="40" class="t">Fin-ray fingers (the stations' gripper)</text>
+<image href="../../assets/tcp_finray.webp" class="img-light" x="0" y="200" width="1444" height="582"/>
+<image href="../../assets/tcp_finray_dark.webp" class="img-dark" x="0" y="200" width="1444" height="582"/>
+<path d="M35 469 H1595" class="ax"/>
+<path d="M485 230 V742" class="ln"/>
+<text x="471" y="218" class="lb" text-anchor="end">flange</text>
+<text x="471" y="246" class="lb-d" text-anchor="end">the joint-6 seam: wrist | gripper housing</text>
+<path d="M1375 230 V479" class="ln"/>
+<text x="1389" y="218" class="lb">fingertips</text>
+<text x="1389" y="246" class="lb-d">148.3 mm from the flange</text>
+<path d="M1293 469 V170 H1269" class="ln-r"/>
+<circle cx="1293" cy="469" r="9" class="pt"/>
+<text x="1259" y="162" class="lb lb-r" text-anchor="end">TCP = grasp site · 134.7 mm</text>
+<text x="1259" y="190" class="lb-d" text-anchor="end">every end-effector pose Raiden records and serves</text>
+<path d="M1366 469 V770" class="ln-d"/>
+<circle cx="1366" cy="469" r="9" class="pt-o"/>
+<text x="1378" y="778" class="lb">i2rt main grasp site · 146.8 mm</text>
+<text x="1378" y="806" class="lb-d">v1.4.7 (Nov 2026), not the model Raiden pins</text>
+<text x="1378" y="834" class="lb-d">Raiden is unaffected: its i2rt submodule stays at the older model</text>
+<path d="M485 887 V907 M1293 887 V907 M485 897 H1293" class="dim-r"/>
+<text x="889" y="929" class="lb lb-r" text-anchor="middle">134.7 mm along the axis</text>
+<path d="M1293 887 V907 M1375 887 V907 M1293 897 H1375" class="dim"/>
+<text x="1391" y="905" class="lb">13.6 mm back from the fingertips</text>
+<text x="0" y="1122" class="t">i2rt stock jaws</text>
+<image href="../../assets/tcp_linear_4310.webp" class="img-light" x="0" y="1282" width="1422" height="588"/>
+<image href="../../assets/tcp_linear_4310_dark.webp" class="img-dark" x="0" y="1282" width="1422" height="588"/>
+<path d="M35 1557 H1595" class="ax"/>
+<path d="M485 1312 V1830" class="ln"/>
+<text x="471" y="1300" class="lb" text-anchor="end">flange</text>
+<text x="471" y="1328" class="lb-d" text-anchor="end">the joint-6 seam: wrist | gripper housing</text>
+<path d="M1353 1312 V1567" class="ln"/>
+<text x="1367" y="1300" class="lb">jaw tips</text>
+<text x="1367" y="1328" class="lb-d">144.7 mm from the flange</text>
+<path d="M1293 1557 V1252 H1269" class="ln-r"/>
+<circle cx="1293" cy="1557" r="9" class="pt"/>
+<text x="1259" y="1244" class="lb lb-r" text-anchor="end">TCP = grasp site · 134.7 mm</text>
+<text x="1259" y="1272" class="lb-d" text-anchor="end">every end-effector pose Raiden records and serves</text>
+<path d="M1366 1557 V1858" class="ln-d"/>
+<circle cx="1366" cy="1557" r="9" class="pt-o"/>
+<text x="1378" y="1866" class="lb">i2rt main grasp site · 146.8 mm</text>
+<text x="1378" y="1894" class="lb-d">v1.4.7 (Nov 2026), not the model Raiden pins</text>
+<text x="1378" y="1922" class="lb-d">in that model the stock tips also end 2.1 mm further out, at this point</text>
+<path d="M485 1975 V1995 M1293 1975 V1995 M485 1985 H1293" class="dim-r"/>
+<text x="889" y="2017" class="lb lb-r" text-anchor="middle">134.7 mm along the axis</text>
+<path d="M1293 1975 V1995 M1353 1975 V1995 M1293 1985 H1353" class="dim"/>
+<text x="1369" y="1993" class="lb">10.0 mm back from the jaw tips</text>
+</svg>
+</figure>

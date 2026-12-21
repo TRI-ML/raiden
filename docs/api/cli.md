@@ -5,9 +5,17 @@
       members:
         - TeleopCommand
         - RecordCommand
+        - ConsoleCommand
+        - UploadCommand
         - ConvertCommand
         - VisualizeCommand
+        - ReplayCommand
+        - ServeCommand
         - CalibrateCommand
         - RecordCalibrationPosesCommand
-        - ListCamerasCommand
-        - CreateTaskCommand
+        - CameraAlignCommand
+        - CalibrateGelloCommand
+        - ListDevicesCommand
+        - ResetCanCommand
+        - MakeTriStereoEngineCommand
+        - MakeFfsOnnxCommand

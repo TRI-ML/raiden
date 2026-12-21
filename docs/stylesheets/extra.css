@@ -1,258 +1,287 @@
-/* ── Logo size ─────────────────────────────────────────────────────────────── */
-.md-header__button.md-logo img {
-  height: 32px;
-  width: auto;
-  margin: 0.2rem;
+/* Raiden docs: the project site's look (raiden.tri.global). White paper with a faint grid,
+   black type, red accents, corner brackets and mono labels; a dark theme on near-black paper,
+   following the system preference or the header toggle, as on the site. Tokens first (site
+   style.css values); everything else uses them. */
+@import url("https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;900&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap");
+
+:root, [data-md-color-scheme="default"] {
+  --rd-bg: #fbfaf7;
+  --rd-panel: #ffffff;
+  --rd-panel-2: #f3f1ec;
+  --rd-line: rgba(16, 16, 20, .14);
+  --rd-line-strong: rgba(16, 16, 20, .55);
+  --rd-ink: #111114;
+  --rd-red: #e60033;
+  --rd-text: #15151a;
+  --rd-dim: #6b6a66;
+  --rd-display: "Orbitron", "Rajdhani", system-ui, sans-serif;
+  --rd-ui: "Rajdhani", "Segoe UI", system-ui, sans-serif;
+  --rd-mono: "Share Tech Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --rd-radius: 3px;
+  --rd-lighter: rgba(16, 16, 20, .32);
+  --rd-grid: rgba(16, 16, 20, .035);         /* the page's faint grid */
+  --rd-glass: rgba(251, 250, 247, .92);      /* the sticky header */
+  --rd-on-ink: #ffffff;                       /* text on an ink-filled button */
+  --rd-sim: #1f6fe0;            /* simulation: blue, as on the site */
+  --plyr-color-main: var(--rd-red);           /* teaser video player on the landing page */
+  color-scheme: light;
 }
 
-/* ── Hide the auto-generated site-name home link at the top of the sidebar ── */
-.md-nav--primary .md-nav__title[for="__drawer"] {
-  display: none;
-}
-
-/* ── Dark mode (slate) — original cyberpunk palette ───────────────────────── */
+/* Dark: the same page on near-black paper (the site's :root[data-theme="dark"]). */
 [data-md-color-scheme="slate"] {
-  --md-primary-fg-color:          #00d4ff;
-  --md-primary-fg-color--light:   #66e5ff;
-  --md-primary-fg-color--dark:    #0099cc;
-  --md-accent-fg-color:           #ff2d78;
-  --md-default-bg-color:          #080d1a;
-  --md-default-fg-color:          #c8d8f0;
-  --md-default-fg-color--light:   #7a9abf;
-  --md-default-fg-color--lighter: #4a6a8f;
-  --md-code-bg-color:             #0d1526;
-  --md-code-fg-color:             #a8d8ff;
-
-  --cp-neon-blue:  #00d4ff;
-  --cp-neon-pink:  #ff2d78;
-  --cp-header-bg:  #060b16;
-  --cp-dark-bg:    #080d1a;
-  --cp-mid-bg:     #0d1526;
-  --cp-surface:    #111c35;
-  --cp-border:     rgba(0, 212, 255, 0.2);
-  --cp-glow-h1:    0 0 16px rgba(0, 212, 255, 0.65);
-  --cp-glow-h2:    0 0 10px rgba(0, 212, 255, 0.45);
-  --cp-glow-nav:   0 0 8px  rgba(0, 212, 255, 0.6);
-  --cp-glow-title: 0 0 12px rgba(0, 212, 255, 0.7);
-  --cp-h3-color:   #66c8e8;
-  --cp-th-bg:      #0d1e3a;
+  --rd-bg: #0f1013;
+  --rd-panel: #16171b;
+  --rd-panel-2: #1e1f24;
+  --rd-line: rgba(240, 240, 236, .12);
+  --rd-line-strong: rgba(240, 240, 236, .5);
+  --rd-ink: #f0efea;
+  --rd-red: #ff2d55;
+  --rd-text: #e6e5e0;
+  --rd-dim: #a09f99;
+  --rd-lighter: rgba(240, 240, 236, .32);
+  --rd-grid: rgba(240, 240, 236, .045);
+  --rd-glass: rgba(15, 16, 19, .9);
+  --rd-on-ink: #111114;
+  --rd-sim: #4d8ff5;
+  color-scheme: dark;
 }
 
-/* ── Light mode (default) — light cyberpunk palette ───────────────────────── */
-[data-md-color-scheme="default"] {
-  --md-primary-fg-color:          #007fa8;
-  --md-primary-fg-color--light:   #00aad4;
-  --md-primary-fg-color--dark:    #005c7a;
-  --md-accent-fg-color:           #c4005e;
-  --md-default-bg-color:          #e8f2fa;
-  --md-default-fg-color:          #091624;
-  --md-default-fg-color--light:   #2a4a6a;
-  --md-default-fg-color--lighter: #5a7a9a;
-  --md-code-bg-color:             #d8eaf6;
-  --md-code-fg-color:             #004466;
-
-  --cp-neon-blue:  #007fa8;
-  --cp-neon-pink:  #c4005e;
-  --cp-header-bg:  #d6e8f5;
-  --cp-dark-bg:    #e8f2fa;
-  --cp-mid-bg:     #d8eaf6;
-  --cp-surface:    #cce0f0;
-  --cp-border:     rgba(0, 127, 168, 0.25);
-  --cp-glow-h1:    0 0 10px rgba(0, 127, 168, 0.25);
-  --cp-glow-h2:    0 0 6px  rgba(0, 127, 168, 0.18);
-  --cp-glow-nav:   0 0 5px  rgba(0, 127, 168, 0.2);
-  --cp-glow-title: 0 0 8px  rgba(0, 127, 168, 0.3);
-  --cp-h3-color:   #005c7a;
-  --cp-th-bg:      #c0d8ee;
+[data-md-color-scheme="default"], [data-md-color-scheme="slate"] {
+  --md-primary-fg-color: var(--rd-bg);            /* header background */
+  --md-primary-fg-color--light: var(--rd-panel);
+  --md-primary-fg-color--dark: var(--rd-ink);
+  --md-primary-bg-color: var(--rd-ink);           /* header text */
+  --md-primary-bg-color--light: var(--rd-dim);
+  --md-accent-fg-color: var(--rd-red);
+  --md-accent-fg-color--transparent: rgba(230, 0, 51, .08);
+  --md-default-bg-color: var(--rd-bg);
+  --md-default-fg-color: var(--rd-text);
+  --md-default-fg-color--light: var(--rd-dim);
+  --md-default-fg-color--lighter: var(--rd-lighter);
+  --md-default-fg-color--lightest: var(--rd-line);
+  --md-typeset-color: var(--rd-text);
+  --md-typeset-a-color: var(--rd-red);
+  --md-code-bg-color: var(--rd-panel-2);
+  --md-code-fg-color: var(--rd-ink);
+  --md-text-font: "Rajdhani";
+  --md-code-font: "Share Tech Mono";
+  --md-footer-bg-color: var(--rd-bg);
+  --md-footer-bg-color--dark: var(--rd-bg);
+  --md-footer-fg-color: var(--rd-ink);
+  --md-footer-fg-color--light: var(--rd-dim);
+  --md-footer-fg-color--lighter: var(--rd-dim);
 }
 
-/* ── Base background ───────────────────────────────────────────────────────── */
-.md-main,
-.md-content,
+/* ---- page ------------------------------------------------------------------------------ */
 body {
-  background-color: var(--cp-dark-bg);
+  font-family: var(--rd-ui);
+  background:
+    linear-gradient(var(--rd-grid) 1px, transparent 1px) 0 0 / 100% 48px,
+    linear-gradient(90deg, var(--rd-grid) 1px, transparent 1px) calc(50% + 24px) 0 / 48px 100%,   /* a line through the page's centre, as on raiden.tri.global: the centred content column then starts and ends on lines */
+    var(--rd-bg);
 }
+.md-main, .md-content, .md-sidebar, .md-nav { background: transparent; }
+.md-typeset { font-size: .86rem; line-height: 1.6; }
+.md-typeset code, .md-typeset kbd, .md-typeset pre { font-family: var(--rd-mono); }
 
-/* Scanline overlay — dark mode only */
-[data-md-color-scheme="slate"] body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 9999;
-  background: repeating-linear-gradient(
-    0deg,
-    transparent,
-    transparent 3px,
-    rgba(0, 212, 255, 0.018) 3px,
-    rgba(0, 212, 255, 0.018) 4px
-  );
-}
-
-/* ── Light mode header icons ───────────────────────────────────────────────── */
-[data-md-color-scheme="default"] .md-header__button,
-[data-md-color-scheme="default"] .md-search__icon {
-  color: var(--cp-neon-blue);
-}
-
-[data-md-color-scheme="default"] .md-header__button:hover,
-[data-md-color-scheme="default"] .md-search__icon:hover {
-  color: var(--md-primary-fg-color--dark);
-}
-
-/* ── Light mode GitHub source info ─────────────────────────────────────────── */
-[data-md-color-scheme="default"] .md-source {
-  color: var(--cp-neon-blue);
-}
-
-[data-md-color-scheme="default"] .md-source__fact {
-  color: var(--md-default-fg-color--light);
-}
-
-[data-md-color-scheme="default"] .md-source:hover {
-  color: var(--md-primary-fg-color--dark);
-}
-
-/* ── Header title spacing ──────────────────────────────────────────────────── */
-[dir=ltr] .md-header__title {
-  margin-left: 0.4rem;
-}
-
-/* ── Navigation bar ────────────────────────────────────────────────────────── */
+/* ---- header: translucent paper, ink type, ink + red rule underneath --------------------- */
 .md-header {
-  background: var(--cp-header-bg);
-  border-bottom: 1px solid var(--cp-border);
-  box-shadow: 0 0 18px var(--cp-border);
+  background: var(--rd-glass);
+  backdrop-filter: blur(10px);
+  color: var(--rd-ink);
+  box-shadow: none;
+  border-bottom: 1px solid var(--rd-line);
 }
-
+.md-header__inner::after {
+  content: ""; position: absolute; left: 0; bottom: -1px; height: 2px; width: 384px;
+  background: linear-gradient(90deg, var(--rd-ink) 0 336px, var(--rd-red) 336px);   /* the ink + red accent line on the grid: from the brand's left edge, 7 cells ink, 1 cell red */
+}
+@media screen and (max-width: 76.1875em) {
+  .md-header__inner::after { left: 0; width: 36%; background: linear-gradient(90deg, var(--rd-ink) 0 83.3%, var(--rd-red) 83.3%); }   /* narrow screens have no grid-aligned column: 30 % ink + 6 % red of the width, as before */
+}
+.md-header--shadow { box-shadow: none; }
+.md-header__button.md-logo, .md-nav__button.md-logo { display: none; }   /* wordmark only, like raiden.tri.global */
 .md-header__title {
-  color: var(--cp-neon-blue);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-shadow: var(--cp-glow-title);
+  font-family: var(--rd-display); font-weight: 600; font-size: .8rem;
+  letter-spacing: .16em; text-transform: uppercase; color: var(--rd-ink);
 }
-
-/* ── Sidebar ───────────────────────────────────────────────────────────────── */
-.md-sidebar,
-.md-nav {
-  background: var(--cp-dark-bg);
+[dir=ltr] .md-header__title { margin-left: 0; }
+/* The content column is a whole number of grid cells, so its edges sit on the grid's lines (the grid is anchored to the
+   page's centre): Material's 61rem rounded to a multiple of two cells. The brand starts on the column's left line. */
+.md-grid { max-width: 61rem; max-width: round(61rem, 96px); }
+.md-header__inner { position: relative; padding-left: 0; }
+.md-header__topic:first-child::after {
+  content: "TOOLKIT DOCS"; display: inline-block; align-self: center; height: auto; line-height: 1.5; margin-left: .8rem;
+  font-family: var(--rd-mono); font-weight: 400; font-size: .55rem; letter-spacing: .14em;
+  color: var(--rd-red); border: 1px solid var(--rd-red); padding: 1px 6px; vertical-align: middle;
 }
+.md-header__button, .md-source { color: var(--rd-ink); }
+.md-source__fact { color: var(--rd-dim); }
 
-/* Top-level nav items: Introduction, User Guide, API Reference */
-.md-nav--primary > .md-nav__list > .md-nav__item > .md-nav__link {
-  font-size: 0.85rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+/* ---- search ----------------------------------------------------------------------------- */
+.md-search__form { background: var(--rd-panel); border: 1px solid var(--rd-line); border-radius: var(--rd-radius); }
+.md-search__form:hover { background: var(--rd-panel); border-color: var(--rd-line-strong); }
+.md-search__input { font-family: var(--rd-ui); color: var(--rd-ink); }
+.md-search__input::placeholder { color: var(--rd-dim); }
+.md-search__icon { color: var(--rd-dim); }
+
+/* ---- sidebar navigation: uppercase sections, red marker on the active page ---------------- */
+.md-nav--primary .md-nav__title[for="__drawer"] { display: none; }
+.md-nav { font-size: .72rem; }
+.md-nav__link { color: var(--rd-dim); font-weight: 600; }
+.md-nav__link:hover, .md-nav__link:focus { color: var(--rd-ink); }
+.md-nav__item .md-nav__link--active, .md-nav__link--active { color: var(--rd-ink); }
+.md-nav--primary .md-nav__link--active { box-shadow: inset 2px 0 0 var(--rd-red); padding-left: .5rem; margin-left: -.5rem; }
+.md-nav--primary > .md-nav__list > .md-nav__item--section > .md-nav__link,
+.md-nav__item--section > .md-nav__link,
+.md-nav__item--section > .md-nav__link > a.md-nav__link,
+.md-nav__item--section > .md-nav__container > .md-nav__link {
+  font-family: var(--rd-mono); font-weight: 400; font-size: .62rem;
+  letter-spacing: .16em; text-transform: uppercase; color: var(--rd-red);
 }
+.md-nav--secondary .md-nav__title { font-family: var(--rd-mono); font-size: .6rem; letter-spacing: .16em; text-transform: uppercase; color: var(--rd-dim); background: transparent; box-shadow: none; }
 
-.md-nav__item--active > .md-nav__link {
-  color: var(--cp-neon-blue);
-  text-shadow: var(--cp-glow-nav);
+/* ---- headings ------------------------------------------------------------------------------ */
+.md-typeset h1, .md-typeset h2, .md-typeset h3 {
+  font-family: var(--rd-display); color: var(--rd-ink); letter-spacing: .06em;
 }
-
-.md-nav__link:hover {
-  color: var(--cp-neon-blue);
+.md-typeset h1 {
+  font-weight: 600; font-size: 2rem; line-height: 1.1; text-transform: uppercase;
+  letter-spacing: .08em; margin-bottom: .9em;
 }
-
-/* ── Content area ──────────────────────────────────────────────────────────── */
-.md-content__inner {
-  background: var(--cp-dark-bg);
-  color: var(--md-default-fg-color);
+.md-typeset h2 {
+  display: flex; align-items: center; gap: .6rem;
+  font-weight: 700; font-size: .95rem; text-transform: uppercase; letter-spacing: .14em;
+  margin-top: 2em;
 }
+.md-typeset h2::before { content: ""; width: 8px; height: 8px; background: var(--rd-red); flex: none; }
+.md-typeset h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--rd-line-strong), transparent); }
+.md-typeset h3 { font-weight: 700; font-size: .8rem; letter-spacing: .1em; text-transform: uppercase; }
+.md-typeset h4 { font-family: var(--rd-mono); font-weight: 400; letter-spacing: .1em; text-transform: uppercase; color: var(--rd-dim); }
+.md-typeset .headerlink { color: var(--rd-line-strong); }
+.md-typeset .headerlink:hover, .md-typeset [id]:target .headerlink { color: var(--rd-red); }
 
-/* ── Headings ──────────────────────────────────────────────────────────────── */
-.md-content h1 {
-  color: var(--cp-neon-blue);
-  text-shadow: var(--cp-glow-h1);
-  border-bottom: 1px solid var(--cp-border);
-  padding-bottom: 0.25em;
+/* ---- links -------------------------------------------------------------------------------- */
+.md-typeset a { color: var(--rd-red); }
+.md-typeset a:hover { color: var(--rd-red); text-decoration: underline; text-underline-offset: 3px; }
+
+/* ---- code ----------------------------------------------------------------------------------- */
+.md-typeset code { background: var(--rd-panel-2); color: var(--rd-ink); border-radius: 0; font-size: .82em; }
+.md-typeset pre > code { border: 1px solid var(--rd-line); border-radius: var(--rd-radius); }
+.md-typeset .highlight pre { position: relative; }
+.md-typeset .highlight pre::before, .md-typeset .highlight pre::after,
+.md-typeset .admonition::before, .md-typeset details::before,
+.md-typeset .admonition::after, .md-typeset details::after {
+  content: ""; position: absolute; width: 12px; height: 12px; border-color: var(--rd-ink);
+  border-style: solid; pointer-events: none; z-index: 1;
 }
+.md-typeset .highlight pre::before, .md-typeset .admonition::before, .md-typeset details::before { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+.md-typeset .highlight pre::after, .md-typeset .admonition::after, .md-typeset details::after { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+.md-clipboard { color: var(--rd-dim); }
+.md-clipboard:hover { color: var(--rd-red); }
 
-.md-content h2 {
-  color: var(--cp-neon-blue);
-  text-shadow: var(--cp-glow-h2);
+/* ---- admonitions: white panels with corner brackets ------------------------------------------ */
+.md-typeset .admonition, .md-typeset details {
+  position: relative; background: var(--rd-panel); border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius); box-shadow: none; font-size: .8rem;
 }
-
-.md-content h3,
-.md-content h4 {
-  color: var(--cp-h3-color);
+.md-typeset .admonition-title, .md-typeset summary {
+  font-family: var(--rd-mono); font-weight: 400; letter-spacing: .14em; text-transform: uppercase;
+  background: transparent; border-bottom: 1px solid var(--rd-line);
 }
+.md-typeset .admonition-title::before, .md-typeset summary::before { background-color: var(--rd-red); }
+.md-typeset .warning > .admonition-title::before, .md-typeset .danger > .admonition-title::before { background-color: var(--rd-red); }
 
-/* ── Links ─────────────────────────────────────────────────────────────────── */
-.md-content a {
-  color: var(--cp-neon-blue);
-}
-
-.md-content a:hover {
-  color: var(--cp-neon-pink);
-}
-
-/* ── Code blocks ───────────────────────────────────────────────────────────── */
-.md-typeset code,
-.md-typeset pre {
-  background: var(--cp-mid-bg);
-  color: var(--md-code-fg-color);
-  border: 1px solid var(--cp-border);
-}
-
-.md-typeset pre > code {
-  border: none;
-}
-
-.highlight {
-  background: var(--cp-mid-bg) !important;
-  border: 1px solid var(--cp-border);
-  border-radius: 4px;
-}
-
-/* ── Tables ────────────────────────────────────────────────────────────────── */
+/* ---- tables ----------------------------------------------------------------------------------- */
 .md-typeset table:not([class]) {
-  background: var(--cp-surface);
-  border: 1px solid var(--cp-border);
+  background: var(--rd-panel); border: 1px solid var(--rd-line); border-radius: var(--rd-radius);
+  box-shadow: none; font-size: .78rem;
 }
-
 .md-typeset table:not([class]) th {
-  background: var(--cp-th-bg);
-  color: var(--cp-neon-blue);
-  border-bottom: 1px solid var(--cp-border);
+  font-family: var(--rd-mono); font-weight: 400; font-size: .64rem; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--rd-dim); background: var(--rd-panel-2);
+  border-bottom: 1px solid var(--rd-line);
+}
+.md-typeset table:not([class]) td { border-top: 1px solid var(--rd-line); }
+.md-typeset table:not([class]) tr:hover { background: rgba(230, 0, 51, .03); box-shadow: none; }
+
+/* ---- buttons: square, mono, red ---------------------------------------------------------------- */
+.md-typeset .md-button {
+  font-family: var(--rd-mono); font-weight: 400; font-size: .7rem; letter-spacing: .14em;
+  text-transform: uppercase; border: 1px solid var(--rd-red); border-radius: 0; color: var(--rd-red);
+  padding: .5em 1.2em;
+}
+.md-typeset .md-button--primary { background: var(--rd-red); color: #fff; }
+/* the simulation's button is blue, like its section */
+.md-typeset .md-button--sim { --rd-red: var(--rd-sim); }
+.md-typeset .md-button:hover, .md-typeset .md-button:focus { background: var(--rd-ink); border-color: var(--rd-ink); color: var(--rd-on-ink); text-decoration: none; }
+
+/* ---- footer ------------------------------------------------------------------------------------- */
+.md-footer, .md-footer-meta { background: transparent; color: var(--rd-dim); }
+.md-footer { border-top: 1px solid var(--rd-line); }
+.md-footer__link { color: var(--rd-ink); }
+.md-footer__title { font-family: var(--rd-ui); font-weight: 600; }
+.md-footer__direction { font-family: var(--rd-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--rd-dim); }
+.md-footer-meta, .md-copyright { font-family: var(--rd-mono); font-size: .6rem; letter-spacing: .06em; }
+.md-footer-meta.md-typeset a { color: var(--rd-dim); }
+
+/* ---- small screens ------------------------------------------------------------------------------- */
+@media screen and (max-width: 76.1875em) {
+  .md-nav--primary .md-nav__title { background: var(--rd-bg); color: var(--rd-ink); }
+  .md-header__topic:first-child::after { display: none; }
 }
 
-.md-typeset table:not([class]) td {
-  border-top: 1px solid var(--cp-border);
+/* Admonition types: no Material type colours (the site has none). Ink by default; warnings and
+   dangers get the red marker and a faint red title band. */
+.md-typeset .admonition, .md-typeset details { border-color: var(--rd-line) !important; }
+.md-typeset .admonition > .admonition-title, .md-typeset details > summary { background-color: transparent !important; }
+.md-typeset .admonition > .admonition-title::before, .md-typeset details > summary::before { background-color: var(--rd-ink) !important; }
+.md-typeset details > summary::after { color: var(--rd-dim); }
+.md-typeset :is(.warning, .danger, .caution, .attention, .error, .failure, .bug) > :is(.admonition-title, summary) {
+  background-color: rgba(230, 0, 51, .05) !important; color: var(--rd-red);
+}
+.md-typeset :is(.warning, .danger, .caution, .attention, .error, .failure, .bug) > :is(.admonition-title, summary)::before {
+  background-color: var(--rd-red) !important;
 }
 
-.md-typeset table:not([class]) tr:hover {
-  background: rgba(0, 136, 187, 0.05);
-}
+/* Identifiers in tables stay on one line (the table scrolls instead of breaking task names). */
+.md-typeset table:not([class]) code { white-space: nowrap; }
 
-/* ── Admonitions ───────────────────────────────────────────────────────────── */
-.md-typeset .admonition,
-.md-typeset details {
-  background: var(--cp-surface);
-  border: 1px solid var(--cp-border);
-  border-left: 4px solid var(--cp-neon-blue);
+/* Theme toggle in the header: a round outline button, like the site's. */
+.md-header__option > .md-header__button, .md-header__option label.md-header__button {
+  border: 1px solid var(--rd-line); border-radius: 999px; padding: .2rem; margin: .2rem .4rem; color: var(--rd-dim);
 }
+.md-header__option label.md-header__button:hover { color: var(--rd-ink); border-color: var(--rd-line-strong); }
+.md-header__option label.md-header__button svg { width: .9rem; height: .9rem; }
 
-.md-typeset .admonition-title,
-.md-typeset summary {
-  background: rgba(0, 136, 187, 0.08);
-  color: var(--cp-neon-blue);
+/* ---- Simulation pages: every red accent becomes the site's sim blue -----------------------------------------
+   extra.js sets data-rd-section="sim" on <html> for the pages under /sim/ (copied from raiden-sim); the red token is
+   swapped for the blue one there, so links, heading markers, the active nav marker, the header rule, buttons and
+   admonition markers all follow. Material puts data-md-color-scheme (and so the token block) on <body> too. */
+/* Blue only where the simulation lives: its section in the navigation (extra.js marks that <li>), and the content and
+   contents list of the pages under /sim/. The header, the other sections and their pages stay red. */
+.md-nav__item[data-rd-section="sim"] { --rd-red: var(--rd-sim); }
+html[data-rd-section="sim"] .md-content, html[data-rd-section="sim"] .md-sidebar--secondary {
+  --rd-red: var(--rd-sim); --md-accent-fg-color: var(--rd-sim); --md-typeset-a-color: var(--rd-sim);
+  --md-accent-fg-color--transparent: rgba(31, 111, 224, .08);
 }
+html[data-rd-section="sim"] .md-typeset :is(.warning, .danger, .caution, .attention, .error, .failure, .bug) > :is(.admonition-title, summary) { background-color: rgba(31, 111, 224, .06) !important; }
+html[data-rd-section="sim"] .md-typeset table:not([class]) tr:hover { background: rgba(31, 111, 224, .04); }
 
-/* ── Search ────────────────────────────────────────────────────────────────── */
-.md-search__input {
-  background: var(--cp-mid-bg);
-  color: var(--md-default-fg-color);
-  border: 1px solid var(--cp-border);
-}
+/* A link into the Simulation section from another page, marked {.rd-sim}, is blue as well. */
+.md-typeset a.rd-sim, .md-typeset a.rd-sim:hover { color: var(--rd-sim); }
 
-.md-search__input::placeholder {
-  color: var(--md-default-fg-color--light);
-}
+/* Inline SVG figures (docs/assets/fig) */
+.md-typeset figure.rd-figure { margin: 1.2rem 0 .3rem; width: 100%; }
+.md-typeset svg.rd-fig { width: 100%; height: auto; display: block; }
+.md-typeset figure.rd-figure + p > em { color: var(--rd-dim); font-size: .72rem; }
 
-/* ── Footer ────────────────────────────────────────────────────────────────── */
-.md-footer {
-  background: var(--cp-header-bg);
-  border-top: 1px solid var(--cp-border);
-}
+/* The light/dark toggle at the right end of the header, right after the repository link, as on raiden.tri.global.
+   Material gives the repository block a fixed width; let it shrink to its content so no gap opens before the toggle. */
+.md-header__option { order: 9; margin-left: .3rem; }
+.md-header__source { width: auto; flex: 0 0 auto; }
+.md-header__source .md-source__repository { max-width: none; }
+
+/* Links inside figures: no underline, the box and title turn red instead */
+.md-typeset .rd-fig a, .md-typeset .rd-fig a:hover { text-decoration: none; }
+.rd-fig a:hover .pm { fill: var(--rd-dim); }

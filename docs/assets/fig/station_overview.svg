@@ -1,0 +1,71 @@
+<figure class="rd-figure">
+<svg class="rd-fig" viewBox="0 0 1516 773" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-label="The default station with its parts labelled">
+<style>
+.rd-fig .lb{font-family:var(--rd-mono);font-size:26px;fill:var(--rd-ink);letter-spacing:.04em}
+.rd-fig .lb-d{font-family:var(--rd-ui);font-size:24px;fill:var(--rd-dim)}
+.rd-fig .ld{stroke:var(--rd-ink);stroke-width:2.4;fill:none;stroke-linejoin:round;stroke-linecap:round}
+.rd-fig .ld-h{stroke:#f2f1ed;stroke-width:7;fill:none;opacity:.9;stroke-linejoin:round;stroke-linecap:round}
+.rd-fig .pt{fill:var(--rd-red);stroke:#f2f1ed;stroke-width:2.5}
+.rd-fig .img-dark{display:none}
+[data-md-color-scheme="slate"] .rd-fig .img-light{display:none}
+[data-md-color-scheme="slate"] .rd-fig .img-dark{display:inline}
+[data-md-color-scheme="slate"] .rd-fig .ld-h,[data-md-color-scheme="slate"] .rd-fig .pt{stroke:#1c1d22}
+.rd-fig g.lbl{cursor:pointer}
+.rd-fig g.lbl .hl{fill:rgba(230,0,51,0);stroke:var(--rd-red);stroke-width:0;stroke-linejoin:round;transition:fill .15s,stroke-width .15s}
+.rd-fig g.lbl:hover .hl{fill:rgba(230,0,51,.3);stroke-width:3}
+.rd-fig g.lbl:hover .lb,.rd-fig g.lbl:hover .lb-d{fill:var(--rd-red)}
+.rd-fig g.lbl:hover .ld{stroke:var(--rd-red)}
+</style>
+<image href="../../assets/station_overview.webp" class="img-light" x="0" y="0" width="1516" height="773"/>
+<image href="../../assets/station_overview_dark.webp" class="img-dark" x="0" y="0" width="1516" height="773"/>
+<a href="../assembly/#cameras">
+<g class="lbl">
+<path d="M1178 150 L1166 141 L1154 140 L1088 155 L1077 177 L1075 186 L1083 193 L1092 196 L1127 187 L1131 175 L1139 167 L1145 167 L1149 170 L1147 180 L1164 177 Z" class="hl"/>
+<path d="M1142 153 L1183 79 L1207 79" class="ld-h"/>
+<path d="M1142 153 L1183 79 L1207 79" class="ld"/>
+<circle cx="1142" cy="153" r="8" class="pt"/>
+<text x="1476" y="57" class="lb" text-anchor="end">Scene camera</text>
+<text x="1476" y="87" class="lb-d" text-anchor="end">ZED 2i on a desk mount</text>
+</g></a>
+<a href="../assembly/#cameras">
+<g class="lbl">
+<path d="M740 121 L733 96 L679 102 L647 108 L637 113 L646 138 L724 127 Z" class="hl"/>
+<path d="M691 110 L333 63 L309 63" class="ld-h"/>
+<path d="M691 110 L333 63 L309 63" class="ld"/>
+<circle cx="691" cy="110" r="8" class="pt"/>
+<text x="40" y="41" class="lb" text-anchor="start">Ego camera</text>
+<text x="40" y="71" class="lb-d" text-anchor="start">ZED 2i on a desk mount</text>
+</g></a>
+<a href="../assembly/#cameras">
+<g class="lbl">
+<path d="M634 376 L563 397 L556 407 L559 415 L566 417 L571 425 L573 445 L589 491 L594 491 L596 496 L610 486 L621 485 L623 481 L630 478 L610 419 L623 414 L626 407 L637 401 L636 391 L640 384 Z" class="hl"/>
+<path d="M905 294 L856 308 L849 317 L854 325 L863 323 L872 332 L882 332 L882 345 L897 380 L925 370 L908 324 L903 317 L903 310 L910 300 Z" class="hl"/>
+<path d="M603 391 L390 329 L366 329" class="ld-h"/>
+<path d="M603 391 L390 329 L366 329" class="ld"/>
+<circle cx="603" cy="391" r="8" class="pt"/>
+<text x="40" y="307" class="lb" text-anchor="start">Wrist camera</text>
+<text x="40" y="337" class="lb-d" text-anchor="start">ZED Mini on a printed mount</text>
+</g></a>
+<a href="../assembly/#grippers">
+<g class="lbl">
+<path d="M583 507 L584 554 L592 559 L604 560 L610 554 L644 549 L644 530 L610 509 L608 502 L598 498 Z" class="hl"/>
+<path d="M622 483 L623 494 L620 497 L621 500 L625 502 L650 492 L656 492 L657 506 L661 508 L662 524 L668 527 L691 526 L698 528 L697 507 L690 480 L686 474 L681 472 L662 472 L659 474 L647 472 Z" class="hl"/>
+<path d="M973 373 L964 368 L936 368 L919 375 L921 379 L920 386 L902 387 L898 392 L896 401 L895 426 L897 431 L904 434 L916 434 L918 430 L949 425 L951 413 L971 412 L973 410 L985 411 L985 395 L973 377 Z" class="hl"/>
+<path d="M608 538 L414 492 L390 492" class="ld-h"/>
+<path d="M608 538 L414 492 L390 492" class="ld"/>
+<circle cx="608" cy="538" r="8" class="pt"/>
+<text x="40" y="470" class="lb" text-anchor="start">Fin-ray gripper</text>
+<text x="40" y="500" class="lb-d" text-anchor="start">3D-printed compliant grippers</text>
+</g></a>
+<a href="../calibration/#step-1-mount-the-base-boards">
+<g class="lbl">
+<path d="M697 550 L651 531 L645 534 L645 549 L643 551 L610 555 L606 560 L592 560 L583 554 L582 556 L610 570 L612 578 L619 578 L627 574 L639 576 L649 574 L696 554 Z" class="hl"/>
+<path d="M822 485 L798 475 L786 473 L781 475 L776 482 L729 500 L729 503 L774 521 L818 502 L819 495 L822 493 Z" class="hl"/>
+<path d="M773 498 L773 314 L773 290" class="ld-h"/>
+<path d="M773 498 L773 314 L773 290" class="ld"/>
+<circle cx="773" cy="498" r="8" class="pt"/>
+<text x="1115" y="250" class="lb" text-anchor="end">FidEx board</text>
+<text x="1115" y="280" class="lb-d" text-anchor="end">3D-printed attachable marker boards</text>
+</g></a>
+</svg>
+</figure>

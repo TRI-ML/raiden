@@ -1,30 +1,24 @@
 # User Guide
 
-## Workflow
+Install Raiden, then pick your station: a real one you build and align, or the simulation. From there on, collecting
+data and evaluating policies is the same on either.
 
-1. **[Purchase hardware](../guide/bom.md)** - procure robot arms, cameras, and accessories. See the [Bill of Materials](../guide/bom.md) for the recommended setup.
-2. **[Hardware setup](hardware.md)** - assemble robot arms, cameras, and optional foot switch.
-3. **[Install software](installation.md)** - install Raiden and hardware SDKs.
-4. **[Calibrate cameras](calibration.md)** - hand-eye calibration for wrist cameras and static extrinsics for the scene camera.
-5. **[Record demonstrations](recording.md)** - capture teleoperation episodes with synchronized cameras and robot joint data.
-6. **[Convert to dataset](conversion.md)** - extract frames, synchronize multi-camera streams, and interpolate joint poses into a structured dataset.
-7. **[Shardify](shardify.md)** - export converted episodes to WebDataset sharded `.tar` files for policy training.
-8. **[Evaluation](serve.md)** - run the live policy inference server (chiral protocol).
-9. **[Replay](replay.md)** - replay recorded follower arm motion on the physical hardware to verify a recording.
-10. **[Visualize](visualization.md)** - inspect converted recordings interactively in Rerun.
+--8<-- "assets/fig/paths.svg"
 
-## Commands
+**Installation** is three commands on Ubuntu; the [installation page](installation/index.md) has the extras for your
+cameras and controllers.
 
-| Command | Description |
-|---|---|
-| `rd list_devices` | List all connected cameras, arms, and SpaceMouse devices |
-| `rd calibrate` | Calibrate cameras (hand-eye + scene extrinsics) |
-| `rd teleop` | Teleoperate arms without recording |
-| `rd record` | Record teleoperation demonstrations |
-| `rd convert` | Convert raw recordings to a structured dataset |
-| `rd shardify` | Export converted episodes to WebDataset shards |
-| `rd serve` | Start the chiral policy server for live inference |
-| `rd replay` | Replay recorded follower arm motion |
-| `rd visualize` | Visualize a converted recording with Rerun |
+```bash
+git clone --recurse-submodules https://github.com/TRI-ML/raiden.git && cd raiden
+uv tool install -e .      # ".[zed]" or ".[realsense]" for your cameras; plain for the simulation
+rd --help
+```
 
-Run `rd <command> --help` for options.
+**Real station.** Buy and build it, then align it to our reference station: [Hardware](hardware.md),
+[Assembly](assembly.md), [Calibration](calibration.md).
+
+[Build a station :material-arrow-right:](hardware.md){ .md-button .md-button--primary }
+
+**Simulation.** No hardware and no calibration: install raiden-sim next to Raiden and add `--sim` to every command.
+
+[Use the simulation :material-arrow-right:](../sim/index.md#install){ .md-button .md-button--primary .md-button--sim }

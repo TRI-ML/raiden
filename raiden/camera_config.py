@@ -200,19 +200,10 @@ class CameraConfig:
         cam_type, serial = _parse_entry(entry)
         fps: int = entry.get("fps", 30) if isinstance(entry, dict) else 30
 
-        if cam_type == "zed":
-            from raiden.cameras.zed import ZedCamera
+        from raiden.hardware import active
 
-            return ZedCamera(name, int(serial), fps=fps)
-
-        if cam_type == "realsense":
-            from raiden.cameras.realsense import RealSenseCamera
-
-            return RealSenseCamera(name, str(serial), fps=fps)
-
-        raise ValueError(
-            f"Unknown camera type '{cam_type}' for camera '{name}'. "
-            "Supported types: 'zed', 'realsense'"
+        return active().make_camera(
+            name=name, camera_type=cam_type, serial=serial, fps=fps
         )
 
     # ------------------------------------------------------------------

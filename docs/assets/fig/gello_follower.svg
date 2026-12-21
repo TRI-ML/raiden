@@ -1,0 +1,21 @@
+<figure class="rd-figure">
+<svg class="rd-fig" viewBox="0 0 960 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The follower arm copies the GELLO's joint positions">
+<style>
+.rd-fig .kt{font-family:var(--rd-display);font-weight:600;font-size:14px;fill:var(--rd-ink);letter-spacing:.05em}
+.rd-fig .kl{font-family:var(--rd-ui);font-size:17px;fill:var(--rd-text)}
+.rd-fig .km{font-family:var(--rd-mono);font-size:13px;fill:var(--rd-dim);letter-spacing:.03em}
+.rd-fig .ln{stroke:var(--rd-line-strong);stroke-width:1.3;fill:none}
+.rd-fig .arr{fill:var(--rd-line-strong)}
+</style>
+<defs><marker id="gf-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0.5 L10 5 L0 9.5 z" class="arr"/></marker></defs>
+<image href="../../../assets/controller_gello.webp" x="40" y="24" width="425" height="250"/>
+<image href="../../../assets/follower_arm.webp" x="649" y="24" width="271" height="250"/>
+<text x="252.5" y="302" class="kt" text-anchor="middle">YAM GELLO</text>
+<text x="252.5" y="322" class="km" text-anchor="middle">Dynamixel servos · trigger handle · USB serial</text>
+<text x="784.5" y="302" class="kt" text-anchor="middle">YAM follower arm</text>
+<text x="784.5" y="322" class="km" text-anchor="middle">Fin-ray gripper · wrist camera · CAN</text>
+<path d="M489 149.0 L625 149.0" class="ln" marker-end="url(#gf-ah)"/>
+<text x="557.0" y="135.0" class="km" text-anchor="middle">joint positions · 100 Hz</text>
+<text x="557.0" y="173.0" class="km" text-anchor="middle">trigger → gripper</text>
+</svg>
+</figure>

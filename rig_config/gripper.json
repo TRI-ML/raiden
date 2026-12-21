@@ -1,0 +1,4 @@
+{
+ "gripper": "finray",
+ "note": "finray = Fin-Ray fingers on i2rt's linear-4310 carriages (the YAM stations, the default); linear_4310 = i2rt's stock parallel jaws. It sets the gripper rd's viewers draw, the point VR teleop moves with the hand, and the gripper recorded in each episode's metadata.json. A rig overrides it in ~/.config/raiden/rig_config/gripper.json, RAIDEN_GRIPPER overrides both. See docs/guide/hardware.md#grippers."
+}

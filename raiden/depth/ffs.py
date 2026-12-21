@@ -181,9 +181,10 @@ class FFSDepthPredictor:
         us_right = xx - disp_np
         disp_np[us_right < 0] = 0.0
 
-        # Upsample disparity back to original resolution if input was scaled.
+        # Upsample disparity back to original resolution if input was scaled (nearest neighbour:
+        # interpolating would blend disparities across object edges).
         if self._scale != 1.0:
-            disp_np = cv2.resize(disp_np, (W, H), interpolation=cv2.INTER_LINEAR)
+            disp_np = cv2.resize(disp_np, (W, H), interpolation=cv2.INTER_NEAREST)
 
         # depth = (fx * scale) * baseline / disp_scaled
         fx_eff = fx * self._scale
@@ -382,7 +383,7 @@ class FFSOnnxDepthPredictor:
         disp_np[xx - disp_np < 0] = 0.0
 
         # Upsample to original resolution; adjust disparity to original pixel units.
-        disp_full = cv2.resize(disp_np, (W, H), interpolation=cv2.INTER_LINEAR)
+        disp_full = cv2.resize(disp_np, (W, H), interpolation=cv2.INTER_NEAREST)
         disp_full /= sx
 
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -548,7 +549,7 @@ class FFSTrtDepthPredictor:
         # Upsample disparity to original resolution.
         # Values are still in scaled-resolution pixel units, so divide by sx
         # to convert to original-resolution pixel units before computing depth.
-        disp_full = cv2.resize(disp_np, (W, H), interpolation=cv2.INTER_LINEAR)
+        disp_full = cv2.resize(disp_np, (W, H), interpolation=cv2.INTER_NEAREST)
         disp_full /= sx
 
         with np.errstate(divide="ignore", invalid="ignore"):

@@ -44,7 +44,7 @@ class Camera(ABC):
         ...
 
     @abstractmethod
-    def open(self) -> None:
+    def open(self, enable_depth: bool = False) -> None:
         """Open live camera connection"""
         ...
 
@@ -54,11 +54,14 @@ class Camera(ABC):
         ...
 
     @abstractmethod
-    def start_recording(self, path: Path) -> None:
+    def start_recording(self, path: Path, *, compression: Optional[str] = None) -> None:
         """Begin recording to file.
 
         For ZED this enables SVO2 recording; every subsequent grab() is stored.
         For RealSense this starts a .bag recorder.
+
+        ``compression`` selects the SVO2 codec for ZED (None/"h264" default,
+        "h265", "lossless"); non-SVO2 cameras ignore it.
         """
         ...
 

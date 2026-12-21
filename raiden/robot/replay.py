@@ -1,29 +1,32 @@
 """Replay recorded arm motion.
 
-Two source formats are supported, selected automatically based on the contents
-of the episode directory:
+Two sources:
 
-Raw (``robot_data.npz``)
+Raw (a recording directory with ``robot_data.npz``, :func:`run_replay`)
     Joint commands are streamed directly at the original ~100 Hz timing,
     resampled to ``control_hz``.  No IK is required.
 
-Processed (``lowdim/<frame>.pkl``)
-    EE-pose action sequence at ~30 fps is loaded, IK is solved at each
-    keyframe, and the result is interpolated to ``control_hz``.
+LeRobot (an episode of a repo written by ``rd convert``, :func:`run_lerobot_replay`)
+    The commanded EE poses (``action.ee_pose``, dataset fps, world = left-arm base frame) are
+    loaded, the right arm's brought back into its own base with the episode's
+    ``T_left_from_right``, IK is solved at each frame and the result interpolated to
+    ``control_hz``; the grippers come from ``action``. Replaying through IK checks the poses the
+    dataset ships, not just the joints.
 
-    The action layout stored in lowdim is::
+    The IK keyframe layout is::
 
         [l_pos(3), l_rot9(9), l_gripper(1), r_pos(3), r_rot9(9), r_gripper(1)]
 
-    Poses are in the left-arm base frame.  The right arm target is transformed
-    back to right-arm base coordinates using the bimanual calibration before IK.
+    each arm's pose in its own base frame.
 """
 
-import pickle
 import threading
 import time
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from raiden.visualizer import LiveVisualizer
 
 import numpy as np
 from i2rt.robots.kinematics import Kinematics
@@ -68,43 +71,30 @@ def _resample_joints(
     ).astype(np.float32)
 
 
-def _load_lowdim_pkls(ep_dir: Path) -> list[dict]:
-    """Return all per-frame lowdim dicts from an episode directory."""
-    lowdim_dir = ep_dir / "lowdim"
-    pkl_files = sorted(lowdim_dir.glob("??????????.pkl"))
-    if not pkl_files:
-        pkl_files = sorted(lowdim_dir.glob("?????????.pkl"))
-    if not pkl_files:
-        raise FileNotFoundError(f"No lowdim .pkl files found in {lowdim_dir}")
-    frames = []
-    for p in pkl_files:
-        with open(p, "rb") as f:
-            frames.append(pickle.load(f))
-    return frames
-
-
-def _load_joint_sequence(ep_dir: Path) -> Optional[np.ndarray]:
-    """Return (N, 14) float32 commanded joint positions from lowdim pkls, or None.
-
-    Layout: ``[l_arm(6), l_gripper(1), r_arm(6), r_gripper(1)]``.
-    Returns None if ``action_joints`` is absent from the lowdim files.
-    """
-    frames = _load_lowdim_pkls(ep_dir)
-    if "action_joints" not in frames[0]:
-        return None
-    return np.stack(
-        [np.asarray(f["action_joints"], dtype=np.float32) for f in frames]
-    )  # (N, 14)
-
-
-def _load_action_sequence(ep_dir: Path) -> np.ndarray:
-    """Return (N, 26) float32 array of EE poses loaded from lowdim pkls."""
-    frames = _load_lowdim_pkls(ep_dir)
-    if "action" not in frames[0]:
-        raise KeyError(f"'action' key missing in lowdim files under {ep_dir}")
-    return np.stack(
-        [np.asarray(f["action"], dtype=np.float32) for f in frames]
-    )  # (N, 26)
+def lerobot_ik_keyframes(ep) -> np.ndarray:
+    """(N, 26) IK keyframes of a LeRobot episode (:class:`raiden.dataset.reader.RepoEpisode`):
+    commanded EE poses, each arm in its own base frame, and the commanded grippers."""
+    ee = ep.column("action.ee_pose").astype(np.float64)  # (N, 24), world frame
+    cmd = ep.column("action").astype(np.float64)  # (N, 14)
+    if (
+        "T_left_from_right" not in ep.record
+        or ep.record.get("episode_id") != ep.episode_id
+    ):
+        raise ValueError(
+            f"{ep.episode_id}: missing or mismatched Raiden frame metadata"
+        )
+    # An explicit null means the converter kept right-arm poses in their own base.
+    T_lr = ep.T_left_from_right
+    T_rl = np.linalg.inv(T_lr) if T_lr is not None else np.eye(4)
+    n = len(ee)
+    T_r = np.tile(np.eye(4), (n, 1, 1))
+    T_r[:, :3, 3] = ee[:, 12:15]
+    T_r[:, :3, :3] = ee[:, 15:24].reshape(-1, 3, 3)
+    T_r = T_rl @ T_r
+    right = np.concatenate([T_r[:, :3, 3], T_r[:, :3, :3].reshape(n, 9)], axis=1)
+    return np.concatenate(
+        [ee[:, 0:12], cmd[:, 6:7], right, cmd[:, 13:14]], axis=1
+    ).astype(np.float32)
 
 
 def _pose_from_action(action_vec: np.ndarray, offset: int) -> np.ndarray:
@@ -122,37 +112,48 @@ def _pose_from_action(action_vec: np.ndarray, offset: int) -> np.ndarray:
     return T
 
 
-def _upsample_joints(
-    joint_seq: np.ndarray,
-    use_right: bool,
-    control_hz: int,
-    camera_hz: int,
-) -> Tuple[np.ndarray, Optional[np.ndarray]]:
-    """Linearly interpolate (N, 14) joint commands from camera_hz to control_hz.
-
-    Returns:
-        traj_l: (M, 7) left arm trajectory.
-        traj_r: (M, 7) right arm trajectory or None.
-    """
-    n_keys = len(joint_seq)
-    upsample = control_hz // camera_hz
-    M = (n_keys - 1) * upsample + 1
-    t_keys = np.arange(n_keys, dtype=np.float64)
-    t_fine = np.linspace(0, n_keys - 1, M)
-
-    def _interp(cols: np.ndarray) -> np.ndarray:
-        return np.stack(
-            [np.interp(t_fine, t_keys, cols[:, d]) for d in range(cols.shape[1])],
-            axis=1,
-        ).astype(np.float32)
-
-    traj_l = _interp(joint_seq[:, :7])
-    traj_r = _interp(joint_seq[:, 7:14]) if use_right else None
-    return traj_l, traj_r
-
-
 def _get_kinematics() -> Kinematics:
     return Kinematics(get_yam_4310_linear_xml_path(), "grasp_site")
+
+
+def _ik_miss(
+    kin: Kinematics, q6: np.ndarray, target_pose: np.ndarray
+) -> Tuple[float, float]:
+    """How far the TCP at joints ``q6`` is from ``target_pose``: (millimetres, degrees)."""
+    nq = kin._configuration.model.nq
+    q = np.zeros(nq, dtype=np.float64)
+    q[:6] = q6
+    T = np.asarray(kin.fk(q), dtype=np.float64)
+    pos_mm = float(np.linalg.norm(T[:3, 3] - target_pose[:3, 3]) * 1e3)
+    cos = (np.trace(T[:3, :3].T @ target_pose[:3, :3]) - 1.0) / 2.0
+    return pos_mm, float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
+
+
+class _IKMisses:
+    """The keyframes where one arm's IK did not reach its pose, and by how much."""
+
+    def __init__(self, arm: str) -> None:
+        self.arm = arm
+        self.frames: List[int] = []
+        self.pos_mm: List[float] = []
+        self.rot_deg: List[float] = []
+
+    def add(self, frame: int, miss: Tuple[float, float]) -> None:
+        self.frames.append(frame)
+        self.pos_mm.append(miss[0])
+        self.rot_deg.append(miss[1])
+
+    def report(self, n_keys: int) -> str:
+        if not self.frames:
+            return f"IK: {self.arm} arm reached all {n_keys} keyframes"
+        w = int(np.argmax(self.pos_mm))
+        return (
+            f"⚠ IK: {self.arm} arm missed {len(self.frames)} of {n_keys} keyframes "
+            f"(median {np.median(self.pos_mm):.1f} mm; worst {self.pos_mm[w]:.1f} mm, "
+            f"{max(self.rot_deg):.2f}° at keyframe {self.frames[w]}). Those frames replay at "
+            "the closest pose IK found; a commanded joint past the IK model's limits is the "
+            "usual cause."
+        )
 
 
 def _fk_ee_xyz(kin: Kinematics, q6: np.ndarray) -> np.ndarray:
@@ -182,19 +183,20 @@ def _solve_ik_sequence(
     robot_l_init: np.ndarray,
     robot_r_init: Optional[np.ndarray],
     control_hz: int,
-    camera_hz: int = 30,
+    camera_hz: float = 30,
 ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
     """IK all keyframes then upsample to control_hz.
 
     Action poses are stored per-arm in each arm's own base frame, so no
-    coordinate transform is needed before IK.
+    coordinate transform is needed before IK. A keyframe IK can't reach replays at the
+    closest pose it found; each arm's misses are reported (count, median and worst).
+    Non-finite joints stop the replay.
 
     Returns:
         traj_l: (M, 7) float32 joint trajectory for left arm.
         traj_r: (M, 7) float32 or None if right arm not used.
     """
     n_keys = len(actions)
-    upsample = control_hz // camera_hz
 
     print("Setting up i2rt IK...")
     kin = _get_kinematics()
@@ -211,19 +213,34 @@ def _solve_ik_sequence(
     grips_l = actions[:, 12].astype(np.float32)
     grips_r = actions[:, 25].astype(np.float32) if use_right else None
 
+    misses_l = _IKMisses("left")
+    misses_r = _IKMisses("right") if use_right and q_r is not None else None
     for i, act in enumerate(actions):
         T_tcp_l = _pose_from_action(act, offset=0)
-        _, q_l = _ik_6dof(kin, T_tcp_l, q_l)
+        ok, q_l = _ik_6dof(kin, T_tcp_l, q_l)
+        if not np.isfinite(q_l).all():
+            raise RuntimeError(f"keyframe {i}: left arm IK returned non-finite joints")
+        if not ok:
+            misses_l.add(i, _ik_miss(kin, q_l, T_tcp_l))
         keys_l[i] = q_l
 
-        if use_right and q_r is not None:
+        if misses_r is not None:
             T_tcp_r = _pose_from_action(act, offset=13)
-            _, q_r = _ik_6dof(kin, T_tcp_r, q_r)
+            ok, q_r = _ik_6dof(kin, T_tcp_r, q_r)
+            if not np.isfinite(q_r).all():
+                raise RuntimeError(
+                    f"keyframe {i}: right arm IK returned non-finite joints"
+                )
+            if not ok:
+                misses_r.add(i, _ik_miss(kin, q_r, T_tcp_r))
             keys_r[i] = q_r
 
         if (i + 1) % 30 == 0 or i == n_keys - 1:
             print(f"  IK {i + 1}/{n_keys}", end="\r", flush=True)
     print()
+    for misses in (misses_l, misses_r):
+        if misses is not None:
+            print(misses.report(n_keys))
 
     # Append gripper channel to arm joints.
     def _to_mujoco_7d(keys: np.ndarray, grips: np.ndarray) -> np.ndarray:
@@ -236,20 +253,14 @@ def _solve_ik_sequence(
         _to_mujoco_7d(keys_r, grips_r) if use_right and keys_r is not None else None
     )
 
-    # Linear interpolation from camera_hz to control_hz.
-    M = (n_keys - 1) * upsample + 1
-    t_keys = np.arange(n_keys, dtype=np.float64)
-    t_fine = np.linspace(0, n_keys - 1, M)
-
-    def _interp(traj: np.ndarray) -> np.ndarray:
-        return np.stack(
-            [np.interp(t_fine, t_keys, traj[:, d]) for d in range(traj.shape[1])],
-            axis=1,
-        ).astype(np.float32)
-
-    traj_l = _interp(traj_l_keys)
-    traj_r = _interp(traj_r_keys) if traj_r_keys is not None else None
-
+    # Round the total duration once, preserving fractional frame and control rates.
+    times_ns = np.arange(n_keys, dtype=np.float64) * (1e9 / camera_hz)
+    traj_l = _resample_joints(traj_l_keys, times_ns, control_hz)
+    traj_r = (
+        _resample_joints(traj_r_keys, times_ns, control_hz)
+        if traj_r_keys is not None
+        else None
+    )
     return traj_l, traj_r
 
 
@@ -258,51 +269,65 @@ def run_replay(
     arms: str = "bimanual",
     speed: float = 1.0,
     control_hz: int = 150,
-    camera_hz: int = 30,
     stride: int = 1,
     visualize: bool = False,
+    full_3d: bool = False,
 ) -> None:
-    """Replay a recorded episode.
-
-    Auto-detects the source format:
-
-    - **Raw** (``robot_data.npz`` present): streams joint commands directly,
-      no IK required.
-    - **Processed** (``lowdim/`` present): solves IK from EE poses.
+    """Replay a raw recording: stream its joint commands (no IK).
 
     Args:
-        recording_dir: Path to a raw or converted episode directory.
+        recording_dir: A recording directory (``robot_data.npz``).
         arms: ``"bimanual"`` or ``"single"`` (left only).
         speed: Playback speed multiplier.  1.0 = real-time.
         control_hz: Command rate for streaming (default 150 Hz).
-        camera_hz: Frame rate of the lowdim action sequence (default 30 Hz,
-            processed source only).
-        stride: Subsample every N-th frame to match the shardify stride
-            (default 1 = native rate, 3 = 10 Hz from 30 Hz recordings).
+        stride: Subsample every N-th sample (default 1 = native rate).
     """
-    if (recording_dir / "robot_data.npz").exists():
-        _run_raw_replay(
-            recording_dir,
-            arms=arms,
-            speed=speed,
-            control_hz=control_hz,
-            stride=stride,
-            visualize=visualize,
-        )
-    elif (recording_dir / "lowdim").exists():
-        _run_processed_replay(
-            recording_dir,
-            arms=arms,
-            speed=speed,
-            control_hz=control_hz,
-            camera_hz=camera_hz,
-            stride=stride,
-            visualize=visualize,
-        )
-    else:
+    if not (recording_dir / "robot_data.npz").exists():
         raise FileNotFoundError(
-            f"Neither robot_data.npz nor lowdim/ found in {recording_dir}"
+            f"No robot_data.npz in {recording_dir} (a LeRobot repo: --source lerobot)"
         )
+    _run_raw_replay(
+        recording_dir,
+        arms=arms,
+        speed=speed,
+        control_hz=control_hz,
+        stride=stride,
+        visualize=visualize,
+        full_3d=full_3d,
+    )
+
+
+def run_lerobot_replay(
+    repo,
+    episode,
+    arms: str = "bimanual",
+    speed: float = 1.0,
+    control_hz: int = 150,
+    stride: int = 1,
+    visualize: bool = False,
+    full_3d: bool = False,
+) -> None:
+    """Replay an episode of a LeRobot repo written by ``rd convert``, through IK.
+
+    Args:
+        repo: The repo directory.
+        episode: Its episode_id or episode_index.
+        stride: Use every N-th frame (default 1 = 30 fps, 3 = 10 Hz).
+    """
+    from raiden.dataset.reader import Repo
+
+    ep = Repo(repo).episode(episode)
+    _run_ik_replay(
+        lerobot_ik_keyframes(ep),
+        f"{ep.episode_id} (episode_index {ep.index})",
+        arms=arms,
+        speed=speed,
+        control_hz=control_hz,
+        camera_hz=ep.repo.fps,
+        stride=stride,
+        visualize=visualize,
+        full_3d=full_3d,
+    )
 
 
 def _run_raw_replay(
@@ -312,6 +337,7 @@ def _run_raw_replay(
     control_hz: int = 150,
     stride: int = 1,
     visualize: bool = False,
+    full_3d: bool = False,
 ) -> None:
     """Replay directly from raw joint commands in robot_data.npz (no IK)."""
     joints_l, joints_r, timestamps = _load_raw_joints(recording_dir)
@@ -333,41 +359,62 @@ def _run_raw_replay(
     print(f"Arms      : {arms}")
     print(f"Speed     : {speed}x")
 
-    _stream_trajectories(
-        traj_l,
-        traj_r,
-        use_right=use_right,
-        speed=speed,
-        control_hz=control_hz,
-        visualize=visualize,
-    )
+    # Open cameras + visualizer BEFORE the robot (USB/CAN contention).
+    viz, cameras, cam_stop_event = _setup_visualization(visualize, full_3d)
+    try:
+        _stream_trajectories(
+            traj_l,
+            traj_r,
+            use_right=use_right,
+            speed=speed,
+            control_hz=control_hz,
+            viz=viz,
+            cameras=cameras,
+            cam_stop_event=cam_stop_event,
+        )
+    finally:
+        cam_stop_event.set()
+        if viz is not None:
+            viz.stop()
+        for cam in cameras:
+            cam.close()
 
 
-def _run_processed_replay(
-    recording_dir: Path,
+def _run_ik_replay(
+    actions: np.ndarray,
+    name: str,
     arms: str = "bimanual",
     speed: float = 1.0,
     control_hz: int = 150,
-    camera_hz: int = 30,
+    camera_hz: float = 30,
     stride: int = 1,
     visualize: bool = False,
+    full_3d: bool = False,
 ) -> None:
-    """Replay from processed lowdim pkl files using IK from EE poses."""
+    """Replay (N, 26) EE-pose keyframes (each arm in its own base frame) through IK."""
     use_right = arms == "bimanual"
 
-    actions = _load_action_sequence(recording_dir)
+    if stride < 1 or not all(
+        np.isfinite(v) and v > 0 for v in (speed, camera_hz, control_hz)
+    ):
+        raise ValueError("Replay requires positive stride, speed and frame rates")
+    if not len(actions) or not np.isfinite(actions).all():
+        raise ValueError("Replay requires nonempty, finite keyframes")
     if stride > 1:
         actions = actions[::stride]
-    effective_hz = camera_hz // stride
+    effective_hz = camera_hz / stride
     n_keys = len(actions)
-    duration_s = n_keys / effective_hz
-    print(f"Recording : {recording_dir.name}  (processed, IK)")
+    duration_s = (n_keys - 1) / effective_hz
+    print(f"Episode   : {name}  (LeRobot, IK)")
     print(
-        f"Keyframes : {n_keys}  ({duration_s:.1f} s at {effective_hz} fps, stride={stride})"
+        f"Keyframes : {n_keys}  ({duration_s:.1f} s at {effective_hz:g} fps, stride={stride})"
     )
-    print(f"Control Hz: {control_hz} Hz  (upsample ×{control_hz // effective_hz})")
+    print(f"Control Hz: {control_hz} Hz  (upsample ×{control_hz / effective_hz:g})")
     print(f"Arms      : {arms}")
     print(f"Speed     : {speed}x")
+
+    # Open cameras + visualizer BEFORE the robot (USB/CAN contention).
+    viz, cameras, cam_stop_event = _setup_visualization(visualize, full_3d)
 
     robot = RobotController(
         use_right_follower=use_right,
@@ -403,13 +450,66 @@ def _run_processed_replay(
             speed=speed,
             control_hz=control_hz,
             robot=robot,
-            visualize=visualize,
+            viz=viz,
+            cameras=cameras,
+            cam_stop_event=cam_stop_event,
         )
     except KeyboardInterrupt:
         print("\nReplay interrupted.")
     finally:
+        cam_stop_event.set()
+        if viz is not None:
+            viz.stop()
+        for cam in cameras:
+            cam.close()
         robot.move_to_home_positions()
         robot.close()
+
+
+def _setup_visualization(
+    visualize: bool,
+    full_3d: bool = False,
+) -> Tuple[Optional["LiveVisualizer"], List, threading.Event]:
+    """Open cameras and start the live visualizer.
+
+    IMPORTANT: this must be called *before* the robot arms are initialized.
+    Opening the ZED cameras saturates USB bandwidth, which starves the CAN bus
+    and drops the motors ("loss communication").  Teleop opens cameras before
+    robot init for exactly this reason (see teleop.py).
+
+    Returns ``(viz, cameras, cam_stop_event)``.  ``viz`` is None when
+    visualization is disabled; camera failure is non-fatal (joints still show).
+    """
+    cam_stop_event = threading.Event()
+    if not visualize:
+        return None, [], cam_stop_event
+
+    from raiden.visualizer import LiveVisualizer
+
+    cameras: List = []
+    try:
+        from raiden.recorder import load_cameras_from_config
+
+        # Depth (pointclouds) only in the full-3D view; the default
+        # contour view doesn't need NEURAL depth.
+        cameras = load_cameras_from_config(enable_depth=full_3d)
+    except Exception as e:
+        print(f"  Warning: could not open cameras for visualization: {e}")
+
+    viz = LiveVisualizer(overlay_mode=not full_3d)
+    viz.start()
+
+    if cameras:
+        from raiden.robot.teleop import _camera_stream_loop
+
+        for cam in cameras:
+            threading.Thread(
+                target=_camera_stream_loop,
+                args=(cam, viz, cam_stop_event),
+                daemon=True,
+            ).start()
+
+    return viz, cameras, cam_stop_event
 
 
 def _stream_trajectories(
@@ -420,12 +520,20 @@ def _stream_trajectories(
     control_hz: int,
     recording_dir: Optional[Path] = None,
     robot: Optional["RobotController"] = None,
-    visualize: bool = False,
+    viz: Optional["LiveVisualizer"] = None,
+    cameras: Optional[List] = None,
+    cam_stop_event: Optional[threading.Event] = None,
 ) -> None:
     """Connect to (or reuse) the robot, move to start, then stream joint trajectories.
 
     If *robot* is None a new ``RobotController`` is created and closed when
     done.  Pass an already-initialized controller to avoid reconnecting.
+
+    The live visualizer must be set up via ``_setup_visualization`` *before*
+    the robot is initialized (USB/CAN contention) and passed in here.  It
+    renders the 3D robot mesh, joint plots, EE trails and camera feeds; on top
+    of that we overlay the *commanded* EE trajectory for comparison against the
+    robot's *actual* motion (the visualizer's own trail).
     """
     owns_robot = robot is None
     if owns_robot:
@@ -437,31 +545,13 @@ def _stream_trajectories(
         )
         robot.initialize_robots()
 
-    # ── Rerun setup ────────────────────────────────────────────────────────
-    rr_kin = None
+    cameras = cameras or []
+    if cam_stop_event is None:
+        cam_stop_event = threading.Event()
+    rr_kin = _get_kinematics() if viz is not None else None
     cmd_pts_l: list = []
     cmd_pts_r: list = []
-    act_pts_l: list = []
-    act_pts_r: list = []
     log_every = max(1, control_hz // 30)  # downsample to ~30 Hz for Rerun
-
-    if visualize:
-        from urllib.parse import quote
-
-        import rerun as rr
-
-        rr.init("raiden_replay")
-        grpc_port = 9878
-        web_port = 9877
-        server_uri = rr.serve_grpc(grpc_port=grpc_port)
-        rr.serve_web_viewer(web_port=web_port, open_browser=False)
-        viewer_url = f"http://localhost:{web_port}?url={quote(server_uri, safe='')}"
-        print(f"\nRerun viewer:  {viewer_url}")
-        print(
-            f"SSH tunnel:    ssh -L {web_port}:localhost:{web_port}"
-            f" -L {grpc_port}:localhost:{grpc_port} <host>\n"
-        )
-        rr_kin = _get_kinematics()
 
     n_frames = len(traj_l)
     try:
@@ -505,41 +595,45 @@ def _stream_trajectories(
             if use_right and robot.follower_r is not None and traj_r is not None:
                 robot.follower_r.command_joint_pos(traj_r[i])
 
-            if visualize and rr_kin is not None and i % log_every == 0:
+            if viz is not None and i % log_every == 0:
                 import rerun as rr
 
-                rr.set_time("frame", sequence=i)
+                # Drive the live visualizer with the robot's *actual* joint
+                # state — this renders the 3D mesh, joint plots and EE trails.
+                act_l = (
+                    robot.follower_l.get_joint_pos()
+                    if robot.follower_l is not None
+                    else None
+                )
+                act_r = (
+                    robot.follower_r.get_joint_pos()
+                    if (use_right and robot.follower_r is not None)
+                    else None
+                )
+                viz.update_joints(left_joint_pos=act_l, right_joint_pos=act_r)
 
+                # Overlay the commanded EE trajectory (green) for comparison
+                # against the visualizer's actual EE trails (blue=left, red=right).
                 cmd_pts_l.append(_fk_ee_xyz(rr_kin, traj_l[i, :6]))
                 rr.log(
-                    "trajectory/commanded/left",
-                    rr.LineStrips3D([cmd_pts_l], colors=[[0, 220, 0]]),
+                    "world/trajectory/commanded/left",
+                    rr.LineStrips3D([cmd_pts_l], colors=[[0, 220, 0]], radii=0.003),
                 )
 
                 if use_right and traj_r is not None:
-                    cmd_pts_r.append(_fk_ee_xyz(rr_kin, traj_r[i, :6]))
+                    # Right-arm FK is in the right-arm base frame; rebase into the
+                    # left-arm base frame (the world origin) so the commanded right
+                    # path isn't drawn on top of the left arm.
+                    r_pt = _fk_ee_xyz(rr_kin, traj_r[i, :6])
+                    if viz._T_right_base is not None:
+                        r_pt = (
+                            viz._T_right_base[:3, :3] @ r_pt + viz._T_right_base[:3, 3]
+                        ).astype(np.float32)
+                    cmd_pts_r.append(r_pt)
                     rr.log(
-                        "trajectory/commanded/right",
-                        rr.LineStrips3D([cmd_pts_r], colors=[[0, 120, 255]]),
+                        "world/trajectory/commanded/right",
+                        rr.LineStrips3D([cmd_pts_r], colors=[[0, 220, 0]], radii=0.003),
                     )
-
-                if robot is not None:
-                    if robot.follower_l is not None:
-                        act_pts_l.append(
-                            _fk_ee_xyz(rr_kin, robot.follower_l.get_joint_pos()[:6])
-                        )
-                        rr.log(
-                            "trajectory/actual/left",
-                            rr.LineStrips3D([act_pts_l], colors=[[255, 80, 0]]),
-                        )
-                    if use_right and robot.follower_r is not None:
-                        act_pts_r.append(
-                            _fk_ee_xyz(rr_kin, robot.follower_r.get_joint_pos()[:6])
-                        )
-                        rr.log(
-                            "trajectory/actual/right",
-                            rr.LineStrips3D([act_pts_r], colors=[[255, 0, 150]]),
-                        )
 
             if i % 150 == 0:
                 elapsed = time.monotonic() - t_start
@@ -555,6 +649,8 @@ def _stream_trajectories(
     except KeyboardInterrupt:
         print("\nReplay interrupted.")
     finally:
+        # Camera/visualizer teardown is owned by the caller;
+        # here we only release a robot we created.
         if owns_robot:
             robot.move_to_home_positions()
             robot.close()

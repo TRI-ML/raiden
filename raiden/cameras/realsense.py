@@ -118,7 +118,7 @@ class RealSenseCamera(Camera):
         self._color_w = color_stream.width()
         self._color_h = color_stream.height()
 
-    def open(self) -> None:
+    def open(self, enable_depth: bool = False) -> None:
         self._pipeline = rs.pipeline()
         cfg = rs.config()
         cfg.enable_device(self._serial)
@@ -144,8 +144,12 @@ class RealSenseCamera(Camera):
             self._pipeline = None
             self._profile = None
 
-    def start_recording(self, path: Path) -> None:
-        """Restart pipeline with bag recorder attached."""
+    def start_recording(self, path: Path, *, compression: Optional[str] = None) -> None:
+        """Restart pipeline with bag recorder attached.
+
+        ``compression`` is accepted for API parity with ZedCamera but ignored —
+        RealSense records .bag, not SVO2.
+        """
         if self._pipeline:
             self._pipeline.stop()
 

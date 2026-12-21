@@ -1,6 +1,6 @@
 """pysonDB-backed metadata store for Raiden.
 
-Collections (one JSON file each under ~/.config/raiden/db/):
+Collections (one JSON file each under ~/.config/raiden/db/, or $RAIDEN_CONFIG_DIR/db):
   - demonstrations.json
   - teachers.json
   - tasks.json
@@ -20,7 +20,6 @@ from typing import Dict, Generator, List, Optional
 
 from pysondb import getDb
 
-_DB_DIR = Path.home() / ".config" / "raiden" / "db"
 _COLLECTIONS = [
     "demonstrations",
     "teachers",
@@ -36,8 +35,13 @@ _EMPTY_DB = {"data": [], "nextId": 1}
 def _repair_file(path: Path) -> bool:
     """Check *path* for valid JSON; if corrupt, back it up and reinitialize.
 
-    Returns True if a repair was performed.
+    Returns True if a repair was performed. A missing file is a new database,
+    created empty without a repair notice.
     """
+    if not path.exists():
+        with open(path, "w") as f:
+            json.dump(_EMPTY_DB, f, indent=3)
+        return False
     try:
         with open(path) as f:
             data = json.load(f)
@@ -59,8 +63,23 @@ def _repair_file(path: Path) -> bool:
         return True
 
 
+def _default_db_dir() -> Path:
+    """``db/`` in the configuration tree a hardware backend may redirect (``rd --sim`` keeps
+    its own database there, apart from the station's); ~/.config/raiden/db otherwise.
+
+    Read when a database is opened, not when this module is imported: a backend may open
+    its own database (with an explicit directory) while it is built, before
+    ``raiden.hardware.activate()``, and importing ``raiden._config`` then would fix its
+    paths and S3 stages without the backend's settings."""
+    from raiden._config import DB_DIR  # noqa: PLC0415
+
+    return DB_DIR
+
+
 class RaidenDB:
-    def __init__(self, db_dir: Path = _DB_DIR):
+    def __init__(self, db_dir: Optional[Path] = None):
+        if db_dir is None:
+            db_dir = _default_db_dir()
         db_dir.mkdir(parents=True, exist_ok=True)
         self._db_dir = db_dir
         self._lock_path = str(db_dir / ".lock")
@@ -126,6 +145,13 @@ class RaidenDB:
         with self._lock():
             for t in self.teachers.getAll():
                 if t["name"] == name:
+                    return t
+            return None
+
+    def get_teacher_by_id(self, teacher_id: int) -> Optional[Dict]:
+        with self._lock():
+            for t in self.teachers.getAll():
+                if t["id"] == teacher_id:
                     return t
             return None
 
@@ -219,6 +245,7 @@ class RaidenDB:
         raw_data_path: str,
         camera_config_id: int,
         calibration_result_id: Optional[int],
+        control: Optional[str] = None,
     ) -> int:
         with self._lock():
             return self.demonstrations.add(
@@ -232,8 +259,43 @@ class RaidenDB:
                     "task_id": task_id,
                     "camera_config_id": camera_config_id,
                     "calibration_result_id": calibration_result_id,
+                    "control": control,
                     "created_at": datetime.now().isoformat(),
                     "updated_at": datetime.now().isoformat(),
+                }
+            )
+
+    def import_s3_demonstration(
+        self,
+        s3_data_path: str,
+        task_id: int,
+        teacher_id: Optional[int] = None,
+        status: str = "success",
+        converted: bool = False,
+        control: Optional[str] = None,
+    ) -> int:
+        """Add a demonstration that lives on S3 (no local raw copy).
+
+        ``raw_data_path``/``converted_data_path`` are left null; consumers resolve
+        the data from ``s3_data_path``.  Used when discovering recordings on S3
+        that were not produced on this machine.
+        """
+        with self._lock():
+            now = datetime.now().isoformat()
+            return self.demonstrations.add(
+                {
+                    "status": status,
+                    "converted": converted,
+                    "raw_data_path": None,
+                    "converted_data_path": None,
+                    "s3_data_path": s3_data_path,
+                    "teacher_id": teacher_id,
+                    "task_id": task_id,
+                    "camera_config_id": None,
+                    "calibration_result_id": None,
+                    "control": control,
+                    "created_at": now,
+                    "updated_at": now,
                 }
             )
 

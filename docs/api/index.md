@@ -5,26 +5,9 @@
 Raiden is structured as a pipeline of loosely coupled modules. Data flows from
 hardware through recording and conversion into a flat, policy-ready dataset.
 
-```
-Hardware (ZED / RealSense cameras, YAM arms, SpaceMouse)
-    │
-    ▼
-CameraConfig ──► Camera (ZedCamera / RealSenseCamera)
-RobotController ──► i2rt MotorChainRobot / IK via PyRoki + J-Parse
-    │
-    ▼
-Recorder  ──► data/raw/<task>/<episode>/
-    │              metadata.json
-    │              robot_data.npz
-    │              cameras/<name>.svo2 or .bag
-    ▼
-Converter ──► data/processed/<task>/<episode>/
-    │              rgb/<camera>/<frame>.jpg
-    │              depth/<camera>/<frame>.npz   (uint16 mm)
-    │              lowdim/<camera>/<frame>.npz  (intrinsics, extrinsics, action)
-    ▼
-Visualizer  (Rerun)
-```
+--8<-- "assets/fig/architecture.svg"
+
+*Modules and the data they hand on. Dashed boxes are hardware and files, solid boxes are Raiden modules.*
 
 ---
 
@@ -42,12 +25,13 @@ Thin wrappers around the ZED SDK (`ZedCamera`) and the Intel RealSense SDK
 `(rgb, depth)`, `intrinsics`, `close()`. Depth is returned as `uint16`
 millimetres. ZED cameras additionally support SVO2 recording and playback.
 
-### [`RobotController`](../api/cli.md)
-Manages YAM follower and leader arms over CAN via i2rt. In SpaceMouse mode it
-runs a real-time IK loop using **PyRoki** and **J-Parse** to convert
-end-effector velocity commands into joint targets, with manipulability-aware
-damping near singularities. Handles bimanual and single-arm configurations,
-e-stop integration, and optional foot-pedal control.
+### `RobotController`
+Manages YAM follower and leader arms over CAN via i2rt. In SpaceMouse and VR
+modes it runs a real-time IK loop using **PyRoki** and **J-Parse** to convert
+end-effector velocity commands (SpaceMouse) or clutched hand-controller poses
+(VR) into joint targets, with manipulability-aware damping near singularities.
+Handles bimanual and single-arm configurations, e-stop integration, and
+optional foot-pedal control.
 
 ### [`Recorder`](recorder.md)
 Orchestrates a full recording session: opens cameras once and keeps them alive
@@ -56,41 +40,30 @@ across episodes, spawns per-episode threads for teleoperation, camera capture
 `robot_data.npz` to `data/raw/`.
 
 ### [`Converter`](converter.md)
-Offline post-processing step (`rd convert`). Reads raw SVO2/bag recordings,
-synchronizes multi-camera streams by timestamp, extracts JPEG frames and depth
-maps, interpolates joint poses onto the camera timeline, and writes the
-per-frame `lowdim.npz` files that bundle intrinsics, per-frame extrinsics,
-the action vector, and the language instruction. Supports three depth backends:
-RealSense IR, ZED SDK NEURAL_LIGHT, and Fast Foundation Stereo (with optional
-TensorRT acceleration).
+Offline step (`rd convert`): raw SVO2/bag recordings to a LeRobot v3.0 (or v2.1) dataset. Decodes
+every camera once (both eyes of the ZED cameras), puts the frames on the reference camera's
+capture times, encodes AV1, samples the robot log at the frame times (joints, commands, EE and
+camera poses) and writes Raiden's extras and the dataset card
+([Convert](../guide/conversion.md), [Dataset format](../guide/dataset_format.md)).
 
 ### [`Visualizer`](visualizer.md)
-Loads a converted recording and streams it into a [Rerun](https://rerun.io)
-viewer: RGB and depth images on a timeline, 3-D point clouds, robot joint
-overlays, and the action trajectory.
+`rd visualize` streams an episode of a converted dataset into a [Rerun](https://rerun.io)
+viewer: every camera's video at its pose, the EE trajectories, the joints and commands and the
+robot model; `LiveVisualizer` does the same live during teleop, replay and serve.
 
 ### [`Calibration`](calibration.md)
-Hand-eye calibration (`rd calibrate`) for wrist cameras and static extrinsic
-estimation for scene cameras. Writes `~/.config/raiden/calibration_results.json` with
+`rd calibrate`: FidEx base-board calibration of every camera, or ChArUco
+hand-eye for wrist cameras and static extrinsics for scene cameras. Writes `~/.config/raiden/calibration_results.json` with
 `T_cam2ee` per wrist camera and `T_base2cam` for scene cameras, plus a
 `bimanual_transform` mapping the right-arm base into the left-arm base frame.
 
-### `FFSDepthPredictor` / `FFSTrtDepthPredictor`
-Depth estimation backends wrapping
-[Fast Foundation Stereo](https://github.com/NVlabs/Fast-FoundationStereo).
-`FFSDepthPredictor` runs inference in PyTorch; `FFSTrtDepthPredictor` uses
-compiled TensorRT FP16 engines for faster throughput. Both are used
-transparently by the Converter — TRT engines are preferred when present.
+### `raiden.depth`
+The learned depth backends: `FFSDepthPredictor` / `FFSTrtDepthPredictor`
+(Fast Foundation Stereo in PyTorch or TensorRT) and TRI Stereo (ONNX Runtime
+or TensorRT). The policy server and the dataset's depth recipe pick the fastest one present.
 
 ---
 
 ## Data conventions
 
-| Item | Convention |
-|---|---|
-| World frame | Left-arm base frame |
-| Extrinsics | `T_world_cam` (4×4 float64, row-major in npz) |
-| Depth | `uint16`, millimetres |
-| Joint layout | `[r_joint×6, r_grip×1, l_joint×6, l_grip×1]` |
-| Action | `pos(3) + rot_mat_flat(9) + gripper(1)` per arm |
-| Right wrist camera | Mounted upside-down; images rotated 180° at capture time |
+Frames, layouts and units are listed once on [Data layout](../guide/data.md#conventions).

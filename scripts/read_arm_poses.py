@@ -9,9 +9,6 @@ import sys
 from typing import Dict, List
 import numpy as np
 
-# Add i2rt to path
-sys.path.insert(0, "../third_party/i2rt")
-
 from i2rt.robots.get_robot import get_yam_robot
 from i2rt.robots.utils import GripperType
 

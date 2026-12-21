@@ -1,227 +1,131 @@
-# Converting recordings
+# Convert
 
-The `rd convert` command turns a raw recording directory (containing
-`.svo2` / `.bag` camera files and `robot_data.npz`) into a
-a structured dataset directly consumable by policy-training frameworks.
+`rd convert` turns raw recordings (the `data/raw/<task>/<recording>/` folders `rd record` writes)
+into a [LeRobot](https://github.com/huggingface/lerobot) dataset: **LeRobot v3.0** by default, or
+the same content as **LeRobot v2.1** with `--format v2.1` (what openpi / pi0.5 read). Every
+camera is decoded once and encoded once; the joints, commands, end-effector poses and every
+camera's pose per frame go into the data columns; Raiden's calibration, robot model and
+per-episode labels go into `meta/raiden/`, which LeRobot does not read.
+
+```bash
+rd convert --out my-dataset                  # LeRobot v3.0 (the default)
+rd convert --out my-dataset-v21 --format v2.1    # LeRobot v2.1 (openpi / pi0.5)
+```
+
+--8<-- "assets/fig/conversion.svg"
+
+*Cameras and joints share one wall clock. Each frame is one frame of the reference camera, with
+the other cameras' frames captured nearest to it and the joints interpolated to its time.*
+
+The repo it writes, its features and its extras are described on
+[Dataset format](dataset_format.md).
 
 ## Usage
 
-```bash
-rd convert
-```
+Include the `dataset` extra alongside your [camera extras](installation/index.md#install-rd).
+For example, a ZED station needs `uv tool install --reinstall -e ".[zed,dataset]"`.
+Keep any controller and depth extras you already use in the same list.
 
-Running the command opens an interactive fzf selector. Tasks are listed newest
-first. Use Tab to toggle individual tasks, Enter to confirm, or select
-`*** ALL TASKS ***` at the top to convert everything at once.
-
-By default `rd convert` reads from `./data/raw/` and writes to `./data/processed/`.
-Pass `--data-dir` to use a different root:
+Without `--task` an fzf selector lists the tasks of `./data/raw/` (Tab toggles, Enter confirms,
+`*** ALL TASKS ***` converts everything):
 
 ```bash
-rd convert --data-dir /mnt/storage/robot_data
+rd convert --out my-dataset                              # pick the tasks
+rd convert --out my-dataset --task ToastBread HangMugs   # these tasks
+rd convert --out my-dataset --task all                   # every task
+rd convert --out my-dataset --data-dir /mnt/robot_data   # reads /mnt/robot_data/raw/
+rd convert --out my-dataset --task ToastBread --episodes 0003 0007
 ```
 
-### Episode filtering
-
-`rd convert` only processes **successful** demonstrations — recordings marked as
-failure or pending in the metadata database are always skipped.
-
-Additionally, recordings already marked as `converted` in the database are
-skipped by default, so re-running `rd convert` after adding new demonstrations
-only processes the new ones.  To re-convert everything regardless:
-
-```bash
-rd convert --reconvert
-```
-
-If a recording has no database entry (e.g. recorded before the DB was set up)
-its status is treated as unknown and it is included.
-
-## Depth backends for ZED cameras
-
-ZED stereo cameras support three depth estimation backends, selected with
-`--stereo-method`:
-
-| Backend | Flag | Description |
+| Option | Default | Description |
 |---|---|---|
-| ZED SDK (default) | `--stereo-method zed` | On-device NEURAL_LIGHT depth from the ZED SDK. Fast, no extra GPU setup required. |
-| Fast Foundation Stereo | `--stereo-method ffs` | [Fast Foundation Stereo](https://github.com/NVlabs/Fast-FoundationStereo) — a foundation model for stereo depth. Requires a CUDA GPU; see [Installation](installation.md#fast-foundation-stereo-optional) for setup. |
-| TRI Stereo | `--stereo-method tri_stereo` | TRI's learned stereo depth model, tailored for robot manipulation scenes. Available in `c32` (faster) and `c64` (higher quality) variants. Requires a CUDA GPU; see [TRI Stereo Depth](tri_stereo.md) for setup. |
+| `--out` | *required* | the dataset directory to write; must be new or empty |
+| `--format` | `v3` | `v3` (LeRobot v3.0) or `v2.1` |
+| `--data-dir` | `data` | root data directory; the recordings are in `<data-dir>/raw/<task>/` |
+| `--task` | fzf | task folders to convert, or `all` |
+| `--episodes` | all | only these recordings: folder names (`0007`), `<task>/<folder>` or episode ids |
+| `--cameras` | all | the cameras to include (default: every camera of the first recording) |
+| `--no-stereo` | stereo on | leave out the ZED cameras' right eyes |
+| `--include-failures` | off | also convert recordings not labelled success |
+| `--robot-logs` | off | also write the ~100 Hz robot logs and the frames' capture times (`raiden/`) |
+| `--jobs` | `1` | recordings converted in parallel (processes; each opens its own ZED SDK) |
 
-```bash
-# Use Fast Foundation Stereo
-rd convert --stereo-method ffs
+Every recording of the dataset must have the selected cameras, recorded in the same format and
+at the same size. The episodes are written in the order of the tasks and recording folders.
 
-# Reduce FFS input resolution for speed (default scale 1.0)
-rd convert --stereo-method ffs --ffs-scale 0.5
+### Which recordings
 
-# Increase FFS update iterations for quality (default 8)
-rd convert --stereo-method ffs --ffs-iters 16
+`rd convert` reads the label of each recording from its `metadata.json`: the `status` the
+[console](console.md) or the leader arm's buttons set, or for HG-DAgger rollouts their
+`verdict`. Only **successes** are converted. `--include-failures` converts the rest too
+(failures, pending, unlabelled); every episode carries its label (`raiden/is_success`).
 
-# Use TRI Stereo (c64 variant, default)
-rd convert --stereo-method tri_stereo
+The episode id is `<task>__<station>_<timestamp>`, the recording's name on S3; it stays the key
+of the episode in every format (`episode_id`).
 
-# Use the lighter c32 variant
-rd convert --stereo-method tri_stereo --tri-stereo-variant c32
-```
+### At the end: the check
 
-When `--stereo-method tri_stereo` is used, Raiden automatically selects the fastest
-available backend for the chosen variant:
+`rd convert` checks the repo it wrote (`raiden.dataset.check.check_lerobot`) and exits non-zero
+on an error: every episode's data rows and video frames, the stereo pairs, the BT.601 colour
+tags, the extras and their sha256, and that nothing private got in (S3 URIs, home paths,
+operator names). The licence and citation placeholders of the card are warnings.
 
-1. **TensorRT** — if `stereo_c64.engine` (or `stereo_c32.engine`) exists in `~/.config/raiden/weights/tri_stereo/`
-2. **ONNX Runtime** — if `stereo_c64.onnx` (or `stereo_c32.onnx`) exists
-3. **PyTorch** — falls back to the `.pth` checkpoint
+## What happens to a recording
 
-!!! warning "Learned stereo backends are GPU-heavy"
-    Both Fast Foundation Stereo and TRI Stereo depth are GPU-intensive models and
-    may be slow depending on your hardware. For real-time throughput, compile
-    TensorRT engines.
+**Cameras, decoded once.** `cameras/<cam>.svo2` (ZED), `.bag` (RealSense) or a plugin format
+such as raiden-sim's `.simcam` are all decoded together, in capture order. Every frame of the
+reference camera (`ego_camera`, else the first) is a frame of the episode, with each other
+camera's frame captured nearest to it. The cameras run free, so the frames of one episode frame
+are up to half a frame (16.7 ms) apart; each camera's own capture time is kept. A camera that
+dropped that frame skips it for all cameras, and no frame is used twice. Frames outside the
+robot log are dropped, so every frame's joints are interpolated, never extrapolated.
 
-## Multi-camera synchronization
+**Stereo pairs (ZED).** The ZED SDK rectifies both eyes of each grab. The left eye becomes
+`observation.images.<cam>`, the right eye of the same grab `observation.images.<cam>_right_eye`:
+a rectified pair with the same K, ready for stereo matching. RealSense and simulated cameras
+have the colour image only.
 
-All ZED SVO2 cameras are extracted **simultaneously** in a single pass. On
-each output frame slot the converter advances any camera that lags the most
-recent camera by more than half a frame period (~16 ms at 30 fps) before
-saving. This guarantees that for any output index *N* the images from all
-cameras are within 16 ms of each other.
+**Videos.** Every stream is encoded once: AV1 (SVT-AV1 preset 6, CRF 26, a keyframe every 30
+frames, no B-frames, yuv420p), **BT.601** (SMPTE 170M, limited range), so every decoder gives
+the same colours. `right_wrist_camera` is mounted upside down: its images, K and pose are
+rotated by 180° (upright). Five frames of every stream are decoded back and compared with the
+image they came from: a vertical shift of 0.1 px or more fails the recording (it would bias
+depth from the pairs). The pair's own vertical disparity (the SDK's rectification) is recorded
+and warned about.
 
-Cameras are also truncated to the **minimum frame count** across all cameras,
-so every camera directory contains exactly the same number of frames.
+**Vectors** on the frame times, from `robot_data.npz` (~100 Hz):
 
-## Output layout
+| | |
+|---|---|
+| `observation.state` | measured follower joints `[L j1–6, L gripper, R j1–6, R gripper]`, linear interpolation |
+| `action` | commanded joints, same layout: the last command at or before the frame (what the controller was commanding when the frame was captured) |
+| `observation.ee_pose`, `action.ee_pose` | FK of those joints at the grasp site, both arms in the left arm's base frame |
+| `observation.extrinsics.<cam>` | `T_world←cam` per frame: fixed cameras their calibrated pose; wrists `T_world←base · FK(q + dq) · E`, with q at the camera's own capture time |
+| `control_source`, `is_intervention` | recordings with operator takeover (HG-DAgger): who drove each frame (the nearest sample of the log, never interpolated) |
 
-```
-<recording_dir>/
-    split_all.json
-    metadata_shared.json
-    calibration_results.json        # copied from the first recording directory
-    0000/
-        metadata.json
-        lowdim/
-            0000000000.pkl          # per-frame lowdim (see below)
-            0000000001.pkl
-            ...
-        rgb/
-            scene_camera/
-                0000000000.jpg      # JPEG quality ≥ 90
-                0000000001.jpg
-                ...
-                timestamps.npy      # int64[N], nanoseconds (wall-clock)
-            left_wrist_camera/
-                ...
-            right_wrist_camera/
-                ...
-        depth/
-            scene_camera/
-                0000000000.npz      # array key "depth", uint16, millimetres
-                ...
-            left_wrist_camera/
-                ...
-```
+The world frame is the left arm's base (in single-arm mode the one arm is the left arm); the
+calibration snapshot of each recording is converted into the frame Raiden's FK uses. All frames
+and layouts are listed on [Dataset format](dataset_format.md#conventions).
 
-## File formats
+**Labels and provenance** (`meta/raiden/episodes.jsonl`): task, instruction as recorded, status,
+station, control mode, gripper, an operator pseudonym (HMAC of the name, salted with
+`$RAIDEN_DATASET_SALT`; names are never written), the calibration id, per camera the K, how the
+pose was obtained, which source frames became the episode's frames and how they were decoded,
+and the sha256 of every raw file (checked against the recording's `manifest.json` when it has
+one).
 
-**`rgb/<camera>/<frame:010d>.jpg`**
-: BGR JPEG at quality ≥ 90. For cameras physically mounted upside-down
-  (`right_wrist_camera`) the image is rotated 180° so the stored image is
-  always right-side-up.
+## Time and size
 
-**`depth/<camera>/<frame:010d>.npz`**
-: Compressed NumPy archive with a single key `"depth"` holding a uint16
-  array (height × width) in **millimetres**. Zero means no-data.
+Measured on a 48-core workstation with an RTX A6000 (ZED SDK 5.0.5), two 4-camera ZED
+recordings (34 s): one process converts a second of recording in about 3.3 s (the four cameras
+decode on their own threads; the eight AV1 encodes take ~40 CPU-seconds per second of
+recording) and peaks at ~11 GB of memory (the eight SVT-AV1 encoders). `--jobs` converts
+several recordings at once. The dataset is ~4 GB per hour of recording with the right eyes and
+the robot logs (the left eyes half of it).
 
-**`rgb/<camera>/timestamps.npy`**
-: `int64` NumPy array of length *N*. Each value is the wall-clock capture
-  timestamp of the corresponding frame in nanoseconds (Unix epoch), on the
-  same clock as `robot_data.npz` `timestamps`. For ZED cameras this comes
-  directly from `sl.TIME_REFERENCE.IMAGE`; for RealSense cameras it is
-  derived from the hardware timestamp corrected to wall-clock via the
-  clock offset measured at recording start.
+The frame rate is the recordings' (`camera_fps` in `metadata.json`, 30 on the stations; one rate
+per dataset).
 
-**`lowdim/<frame:010d>.pkl`**
-: Per-frame lowdim file (one per frame, shared across all cameras). Keys:
-
-| Key | Shape | Description |
-|---|---|---|
-| `intrinsics` | `dict[str → (3, 3) float32]` | `{camera_name: K}` — pinhole camera matrix `[[fx, 0, cx], [0, fy, cy], [0, 0, 1]]`. Principal point adjusted for upside-down cameras. |
-| `extrinsics` | `dict[str → (4, 4) float32]` | `{camera_name: T_cam2world}` in the **left\_arm\_base** frame for this frame. Scene cameras: static calibrated extrinsics. Wrist cameras: computed from forward kinematics + hand-eye calibration. |
-| `joints` | `(14,)` float32 | Follower **actual** joint positions at this frame: `[left_arm(6), left_gripper(1), right_arm(6), right_gripper(1)]`. |
-| `action` | `(26,)` float32 | FK EE poses computed from **commanded** joint positions (`follower_*_joint_cmd`): `[l_pos(3), l_rot9(9), l_gripper(1), r_pos(3), r_rot9(9), r_gripper(1)]`. Left arm pose is in the **left\_arm\_base** frame; right arm pose is in the **right\_arm\_base** frame. Rotation is the 3×3 matrix flattened row-major. |
-| `actual_poses` | `(26,)` float32 | FK EE poses computed from **actual** joint positions (`follower_*_joint_pos_7d`): same layout as `action`. Represents where the arm physically was, not where it was commanded to go. |
-| `action_joints` | `(14,)` float32 | Commanded joint positions: `[left_arm(6), left_gripper(1), right_arm(6), right_gripper(1)]`. Same source as `action` but in joint space. |
-| `language_task` | str | Task name. |
-| `language_prompt` | str | Task instruction. |
-
-## Coordinate system
-
-The **left-arm base frame** is the global coordinate origin for all poses and
-extrinsics. This convention is fixed regardless of whether you are running a
-bimanual or single-arm setup - in single-arm mode the sole arm is always
-treated as the left arm.
-
-## Wrist camera extrinsics
-
-Extrinsics for `left_wrist_camera` and `right_wrist_camera` are computed
-**per frame** using forward kinematics (FK):
-
-```
-T_left_base→cam[i] = [T_left_base←right_base @] FK(q[i]) @ T_cam→ee
-```
-
-- `FK(q[i])` - MuJoCo forward kinematics for the YAM arm evaluated at the
-  follower joint positions interpolated to frame *i*'s timestamp.
-- `T_cam→ee` - hand-eye calibration result (camera-to-end-effector). The
-  calibration was performed with the raw (upside-down) camera image, so for
-  `right_wrist_camera` a 180° Z-axis rotation correction is folded in.
-- `T_left_base←right_base` - applied only for `right_wrist_camera` to
-  bring the result from right-arm base into the common left-arm base frame.
-
-## Timestamp-based interpolation
-
-`joints`, `action`, and `actual_poses` are interpolated from the ~100 Hz `robot_data.npz`
-onto the camera frame timestamps using `numpy.interp`. Both sources are in
-the same unit (int64 wall-clock nanoseconds), so no clock-domain conversion
-is needed. A single reference camera timestamp grid is used for all cameras
-in the episode (preferring wall-clock timestamps from ZED cameras).
-
-## Loading in Python
-
-```python
-import numpy as np
-import cv2
-from pathlib import Path
-
-ep = Path("data/recordings/pick_cube_20260218_143022/0000")
-
-# RGB frames
-rgb_dir = ep / "rgb" / "scene_camera"
-frames   = sorted(rgb_dir.glob("*.jpg"))
-ts_ns    = np.load(rgb_dir / "timestamps.npy")   # int64, nanoseconds
-
-color = cv2.imread(str(frames[0]))                # uint8 BGR
-
-# Depth
-depth_npz = np.load(ep / "depth" / "scene_camera" / "0000000000.npz")
-depth_mm  = depth_npz["depth"]                   # uint16, millimetres
-depth_m   = depth_mm.astype(np.float32) / 1000.0
-
-# Lowdim — one file per frame
-import pickle
-with open(ep / "lowdim" / "0000000000.pkl", "rb") as f:
-    ld = pickle.load(f)
-
-# Intrinsics and extrinsics are dicts keyed by camera name
-intrinsics = ld["intrinsics"]   # dict[str → (3, 3)]
-extrinsics = ld["extrinsics"]   # dict[str → (4, 4)]
-# e.g. intrinsics["scene_camera"]        → (3, 3)  camera matrix K
-#      extrinsics["left_wrist_camera"]   → (4, 4)  cam2world at this frame
-
-# Joints and action for this frame
-joints       = ld["joints"]        # (14,): [l_arm(6), l_grip(1), r_arm(6), r_grip(1)] — actual
-action       = ld["action"]        # (26,): [l_pos(3), l_rot9(9), l_grip(1), r_pos(3), r_rot9(9), r_grip(1)] — FK(commanded)
-actual_poses = ld["actual_poses"]  # (26,): same layout — FK(actual)
-
-# Language
-task   = ld["language_task"]
-prompt = ld["language_prompt"]
-```
+!!! note "Depth"
+    The dataset ships the rectified pairs, not depth: compute it with the released TRI Stereo
+    model, see [Depth from the stereo pairs](dataset_format.md#depth-from-the-stereo-pairs).

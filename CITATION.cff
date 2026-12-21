@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: "If you use Raiden, please cite it as below."
+title: "RAIDEN: A Toolkit for Policy Learning with YAM Bimanual Robot Arms"
+type: software
+version: 2.0.0
+license: CC-BY-NC-4.0
+repository-code: "https://github.com/TRI-ML/raiden"
+url: "https://tri-ml.github.io/raiden/"
+authors:
+  - family-names: Iwase
+    given-names: Shun
+  - family-names: Miller
+    given-names: Patrick
+  - family-names: Yao
+    given-names: Jonathan
+  - family-names: Jatavallabhula
+    given-names: Krishna Murthy
+  - family-names: Zakharov
+    given-names: Sergey
+  - name: Toyota Research Institute
+    entity: true
+preferred-citation:
+  type: misc
+  title: "RAIDEN: A Toolkit for Policy Learning with YAM Bimanual Robot Arms"
+  year: 2026
+  authors:
+    - family-names: Iwase
+      given-names: Shun
+    - family-names: Miller
+      given-names: Patrick
+    - family-names: Yao
+      given-names: Jonathan
+    - family-names: Jatavallabhula
+      given-names: Krishna Murthy
+    - family-names: Zakharov
+      given-names: Sergey

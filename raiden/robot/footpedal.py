@@ -23,7 +23,10 @@ import threading
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from evdev import InputDevice, ecodes
+try:
+    from evdev import InputDevice, ecodes
+except ImportError:  # evdev is Linux-only; the pedal is optional elsewhere
+    InputDevice = ecodes = None
 
 DEVICE_NAME = "PCsensor FootSwitch Keyboard"
 
@@ -76,6 +79,8 @@ class FootPedal:
     # ------------------------------------------------------------------
 
     def open(self) -> None:
+        if InputDevice is None:
+            raise RuntimeError("evdev is not installed (foot pedals need Linux)")
         self._device = InputDevice(self._device_path)
         print(f"  ✓ FootPedal opened: {self._device.name} ({self._device_path})")
 

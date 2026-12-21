@@ -22,12 +22,12 @@ The CAN interface was detected but is in a DOWN state. Bring all interfaces
 up with the reset script:
 
 ```bash
-sudo bash scripts/reset_all_can.sh
+rd reset_can
 ```
 
-This sets each detected CAN interface to 1 Mbit/s and brings it UP. You may
-need to run it after every reboot if your CAN interfaces are not configured to
-come up automatically.
+This brings every detected CAN interface down and up again at 1 Mbit/s
+([Assembly](assembly.md#arms)). Run it after every reboot if the
+interfaces are not configured to come up automatically.
 
 ---
 
@@ -47,17 +47,17 @@ No `can*` interfaces were detected at all. Possible causes:
 
 The `calibration_results.json` file does not contain the
 `bimanual_transform` entry that maps the right-arm base into the left-arm
-base frame. This is computed during calibration when both wrist cameras are
-calibrated together. Re-run `rd calibrate` with both wrist cameras present
-in `~/.config/raiden/camera.json`.
+base frame. FidEx computes it from the two base boards seen by a scene
+camera; the ChArUco flow needs both wrist cameras calibrated in one run.
+Re-run `rd calibrate`.
 
 ---
 
 ### "Warning: calibration_results.json not found"
 
-The converter could not find the calibration file. Make sure calibration has
-been run and the result was saved inside the recording directory as
-`calibration_results.json`.
+The converter could not find the calibration file. `rd record` copies
+`~/.config/raiden/calibration_results.json` into every episode, so run
+`rd calibrate` before recording, or copy the file into the episode folder.
 
 ---
 
@@ -82,23 +82,11 @@ serial number with `rd list_devices`.
 
 A single robot joint read failed during recording. This is usually transient
 (CAN bus glitch) and the frame is skipped. If it happens frequently, check
-CAN bus health with `rd list_devices` and reset interfaces with
-`scripts/reset_all_can.sh`.
+CAN bus health with `rd list_devices` and reset interfaces with `rd reset_can`.
 
 ---
 
 ## Shell scripts
-
-### `scripts/reset_all_can.sh`
-
-Resets all detected CAN interfaces to 1 Mbit/s and brings them UP.
-Run this after every reboot if the arms are not responding:
-
-```bash
-sudo bash scripts/reset_all_can.sh
-```
-
----
 
 ### `scripts/install_footpedal_udev.sh`
 
@@ -123,37 +111,33 @@ sudo bash scripts/install_spacemouse_udev.sh
 ```
 
 Then unplug, replug, and log out/in (or reboot) for the group change to take
-effect. See [SpaceMouse setup](quickstart.md#spacemouse).
+effect. See [SpaceMouse setup](controllers/spacemouse.md#setup).
 
 ---
 
 ### `scripts/install_ffs.py`
 
 Clones [Fast Foundation Stereo](https://github.com/NVlabs/Fast-FoundationStereo)
-into `third_party/`:
+into `third_party/` and, with `--download-weights`, fetches the pretrained
+checkpoint into `~/.config/raiden/weights/`:
 
 ```bash
-uv run python scripts/install_ffs.py
+uv run python scripts/install_ffs.py --download-weights
 ```
 
-Then download the pretrained weights from the
-[Fast Foundation Stereo repository](https://github.com/NVlabs/Fast-FoundationStereo)
-and place the `*.pth` file in `~/.config/raiden/weights/`.
-
-See [Installation - Fast Foundation Stereo](installation.md#fast-foundation-stereo-optional).
+See [Depth backends](depth.md#fast-foundation-stereo).
 
 ---
 
 ### `sudo apt-get install tensorrt` fails with Python version conflict
 
 The `tensorrt` apt meta-package depends on `python3-libnvinfer` which requires
-Python < 3.11. Install the C++ tools directly instead, then add the Python
-bindings via pip:
+Python < 3.11. Install the C++ tools directly and take the Python bindings
+from the `*-trt-cu12` / `*-trt-cu13` extras ([Depth backends](depth.md#tensorrt)):
 
 ```bash
 sudo apt-get install --no-install-recommends libnvinfer-bin libnvinfer-dev libnvinfer-headers-dev
-uv add tensorrt
+uv tool install --reinstall -e ".[zed,tri-stereo,tri-stereo-trt-cu12]"
 ```
 
-`libnvinfer-bin` provides `trtexec` and `uv add tensorrt` installs the Python
-bindings into the project environment.
+`libnvinfer-bin` provides `trtexec`.

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "raiden"
-version = "0.1.0"
+version = "2.0.0"
 description = "Toolkit for policy learning with YAM bimanual robot arms"
 readme = "README.md"
 license = { text = "CC-BY-NC-4.0" }
@@ -13,10 +13,11 @@ dependencies = [
   "i2rt",
   "mink>=0.0.13",
   "numpy>=1.24",
-  "opencv-contrib-python>=4.8",
+  "opencv-contrib-python>=4.8,<5",  # 5.0 drops the legacy aruco functions (detectMarkers, *Charuco*)
   "scipy>=1.11",
   "questionary>=2.0",
-  "pyrealsense2>=2.56.5.9235",
+  # RealSense ships no macOS/arm64 wheel; stations run Linux.
+  "pyrealsense2>=2.56.5.9235; sys_platform == 'linux'",
   "rerun-sdk>=0.16",
   "pyspacemouse>=1.0",
   "pyroki",
@@ -43,6 +44,14 @@ ffs-trt-cu13 = ["onnxscript>=0.6.2", "omegaconf", "timm", "tensorrt-cu13"]
 tri-stereo = ["onnxruntime-gpu>=1.18", "kornia>=0.7"]
 tri-stereo-trt-cu12 = ["kornia>=0.7", "tensorrt-cu12"]
 tri-stereo-trt-cu13 = ["kornia>=0.7", "tensorrt-cu13"]
+# rd convert (raiden.dataset: raw recordings -> LeRobot): PyAV ships SVT-AV1, x264 and dav1d;
+# pyarrow writes the parquet tables.
+dataset = ["av>=14", "pyarrow>=18"]
+# Controllers (raiden.control) with their own dependencies.
+gello = ["dynamixel-sdk>=3.7", "pyserial>=3.5"]
+quest = ["oculus-reader"]
+# OpenTac tactile sensors (raiden.tactile); matplotlib is for the live view.
+opentac = ["opentac", "matplotlib>=3.8"]
 docs = [
   "mkdocs>=1.5,<2.0",
   "mkdocs-material>=9.0",
@@ -50,13 +59,45 @@ docs = [
 ]
 
 [project.scripts]
-rd = "raiden.cli:main"
+rd = "raiden.entry:main"
+
+[tool.hatch.build.targets.wheel.force-include]
+# The rig defaults (raiden._config.rig_file) for installs that are not a checkout.
+"rig_config" = "raiden/_rig_defaults"
 
 [tool.uv.sources]
 i2rt = { path = "third_party/i2rt" }
-pyzed = { path = "packages/pyzed-5.2-cp311-cp311-linux_x86_64.whl" }
+opentac = { path = "third_party/opentac" }
+# Stereolabs' wheel for ZED SDK 5.2 (a URL, not a file in the repo: uv refuses file sources in a
+# git dependency, e.g. raiden-sim installing raiden)
+pyzed = { url = "https://download.stereolabs.com/zedsdk/5.2/whl/linux_x86_64/pyzed-5.2-cp311-cp311-linux_x86_64.whl" }
 pyroki = { git = "https://github.com/chungmin99/pyroki.git" }
-chiral = { git = "ssh://git@github.com/TRI-ML/chiral" }
+chiral = { git = "https://github.com/TRI-ML/chiral", rev = "f7293d7ddf2209da8d49922dddb2f1f1bc9b4454" }
+# lfs: the headset app (teleop-debug.apk) is a Git LFS file; without it, a 132-byte
+# pointer is installed instead.
+oculus-reader = { git = "https://github.com/rail-berkeley/oculus_reader.git", rev = "2cf70ab489348f68a25a40e0ce0878de3f587c3a", lfs = true }
+
+[tool.uv]
+# ruckig (through i2rt) ships only an sdist, and its build config is rejected by
+# scikit-build-core >= 0.10 ("Use build.targets instead of cmake.targets"):
+# without this pin a fresh `uv sync` fails.
+build-constraint-dependencies = ["scikit-build-core<0.10"]
+
+[dependency-groups]
+# Installed by `uv sync` (uv includes the dev group by default).
+dev = ["pytest>=8", "ruff==0.15.0", "pyright==1.1.414"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.ruff]
 exclude = ["third_party/"]
+
+[tool.pyright]
+# Basic mode, run by CI as a report (not a gate yet); see CONTRIBUTING.md.
+include = ["raiden"]
+exclude = ["third_party", "**/__pycache__"]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+reportMissingImports = "warning"
+reportMissingModuleSource = "none"

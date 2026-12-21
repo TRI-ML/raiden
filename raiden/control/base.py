@@ -1,7 +1,7 @@
 """Abstract base class for teleoperation input methods."""
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional, Tuple
 
 if TYPE_CHECKING:
     from raiden.robot.controller import RobotController
@@ -17,7 +17,7 @@ class TeleopInterface(ABC):
     @property
     @abstractmethod
     def name(self) -> str:
-        """Short identifier used in metadata (e.g. 'leader', 'spacemouse')."""
+        """Short identifier used in metadata (e.g. 'leader', 'spacemouse', 'vr')."""
 
     @abstractmethod
     def setup(self, robot_controller: "RobotController") -> None:
@@ -84,13 +84,25 @@ class TeleopInterface(ABC):
 
     @property
     def waits_for_button_start(self) -> bool:
-        """True if recording should start on a leader-arm button press.
+        """True if recording should start on a button press (``start_button``).
 
         False means keyboard / Enter key is used instead.
         """
         return self.uses_leaders
 
     @property
+    def start_button(self) -> str:
+        """The button that starts and stops recording, as the prompts name it."""
+        return "button on any leader arm"
+
+    @property
     def supports_verdict_button(self) -> bool:
         """True if leader-arm buttons can be used to mark success/failure."""
         return self.uses_leaders
+
+    @property
+    def verdict_buttons(self) -> Optional[Tuple[str, str]]:
+        """The (success, failure) buttons the verdict prompt names, if any."""
+        if self.supports_verdict_button:
+            return ("Top button", "Bottom button")
+        return None

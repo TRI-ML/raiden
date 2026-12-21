@@ -83,14 +83,14 @@ _R_FLIP_180 = np.array(
 )
 
 DOF = 7  # joints per arm (6 revolute + 1 gripper)
-BIMANUAL_DOF = DOF * 2  # right arm then left arm
+BIMANUAL_DOF = DOF * 2  # left arm then right arm
 
 # EE pose action layout — matches vla_foundry action_fields concatenation order:
 #   [l_xyz(3), r_xyz(3), l_rot6d(6), r_rot6d(6), l_grip(1), r_grip(1)]  (20-D)
 EE_POSE_ARM_DOF = 10  # per arm: xyz(3) + rot_6d(6) + grip(1)
 BIMANUAL_EE_POSE_DOF = EE_POSE_ARM_DOF * 2
 
-# Robot name used in proprioception key names — must match the shardify convention.
+# Robot name used in proprioception key names — must match the training data's convention.
 _ROBOT = "yam"
 
 # Number of proprio samples kept in the interpolation ring buffer (~0.64 s at 100 Hz).
@@ -231,7 +231,23 @@ class RaidenPolicyServer(chiral.PolicyServer):
         no_depth: bool = False,
         resize_images_size: Optional[Tuple[int, int]] = None,
         visualize: bool = False,
+        full_3d: bool = False,
+        control_hz: float = _CONTROL_HZ,
+        record_dir: str = "",
+        record_compression: str = "h264",
     ):
+        if not 0 < control_hz <= 100:
+            raise ValueError(f"control_hz must be in (0, 100], got {control_hz}")
+        self._control_hz = float(control_hz)
+        # Rollout recording (rd serve --record-dir): SVO2 from the ZEDs this server
+        # already grabs + the 100 Hz robot log, in the rd record layout
+        # (cameras/<name>.svo2, robot_data.npz).  Off when record_dir is empty.
+        self._record_dir = Path(record_dir) if record_dir else None
+        self._record_compression = record_compression
+        self._rec_lock = threading.Lock()
+        self._rec_state = "off"  # off -> on (first reset) -> done
+        self._rec_rows: list = []  # (zed ts ns, left7, right7, cmd14 | None)
+        self._rec_cam_start_ns: dict = {}
         self._no_depth = no_depth
         self._resize = resize_images_size  # (H, W) or None
         if action_type not in ("joint", "ee_pose"):
@@ -240,6 +256,7 @@ class RaidenPolicyServer(chiral.PolicyServer):
             )
         self._action_type = action_type
         self._raiden_cam_cfg = RaidenCameraConfig(camera_config_file)
+        self._calibration_file = calibration_file
         self._calibration = self._load_calibration(calibration_file)
         self._stereo_method = stereo_method
 
@@ -265,16 +282,21 @@ class RaidenPolicyServer(chiral.PolicyServer):
                     "[FFS] Using Fast Foundation Stereo (PyTorch)"
                     + (f" scale={ffs_scale}" if ffs_scale != 1.0 else "")
                 )
-        elif stereo_method == "tri_stereo":
+        elif stereo_method in ("tri_stereo", "tri_stereo_filtered"):
             from raiden.depth.tri_stereo import (
                 TRIStereoOnnxDepthPredictor,
                 TRIStereoTrtDepthPredictor,
+                is_filtered,
             )
 
+            # tri_stereo_filtered: depth from the network's disp_sparse output
+            filtered = is_filtered(stereo_method)
             pred = None
             if TRIStereoTrtDepthPredictor.engine_available(variant=tri_stereo_variant):
                 try:
-                    trt = TRIStereoTrtDepthPredictor(variant=tri_stereo_variant)
+                    trt = TRIStereoTrtDepthPredictor(
+                        variant=tri_stereo_variant, filtered=filtered
+                    )
                     trt._ensure_loaded()
                     pred = trt
                 except RuntimeError as e:
@@ -290,7 +312,9 @@ class RaidenPolicyServer(chiral.PolicyServer):
                 if TRIStereoOnnxDepthPredictor.model_available(
                     variant=tri_stereo_variant
                 ):
-                    pred = TRIStereoOnnxDepthPredictor(variant=tri_stereo_variant)
+                    pred = TRIStereoOnnxDepthPredictor(
+                        variant=tri_stereo_variant, filtered=filtered
+                    )
                     pred._ensure_loaded()
                 else:
                     raise RuntimeError(
@@ -308,10 +332,13 @@ class RaidenPolicyServer(chiral.PolicyServer):
         #   _cam_intrinsics  : 3×3 float64 camera matrix (from SDK, flip-corrected)
         #   _cam_extrinsics  : 4×4 float64 static extrinsics (scene cameras only)
         #   _T_cam2ee        : 4×4 float64 T_cam→ee (wrist cameras, flip-corrected)
+        #   _wrist_dq        : (6,) encoder zero offsets fitted with that T_cam→ee,
+        #                      added to q for the camera pose only (absent = none)
         self._cam_handles: dict = {}
         self._cam_intrinsics: dict[str, np.ndarray] = {}
         self._cam_extrinsics: dict[str, np.ndarray] = {}
         self._T_cam2ee: dict[str, np.ndarray] = {}
+        self._wrist_dq: dict[str, np.ndarray] = {}
 
         # T_left_base_from_right_base = inv(T_right_base_to_left_base)
         # Brings right-arm FK results into the left-arm base frame.
@@ -338,10 +365,14 @@ class RaidenPolicyServer(chiral.PolicyServer):
             name: 0 for name in self._cam_handles
         }
 
-        # Initialize follower robots only (leaders not needed for inference).
+        # Follower arms are always initialized.  Leader arms are brought up only
+        # when a subclass asks for them: the base server (rd serve) leaves them
+        # off; a subclass that needs operator takeover (e.g. an HG-DAgger loop)
+        # overrides _wants_leaders() to True.
+        _use_leaders = self._wants_leaders()
         self._robot = RobotController(
-            use_right_leader=False,
-            use_left_leader=False,
+            use_right_leader=_use_leaders,
+            use_left_leader=_use_leaders,
             use_right_follower=True,
             use_left_follower=True,
         )
@@ -365,6 +396,12 @@ class RaidenPolicyServer(chiral.PolicyServer):
         self._step_count = 0
         self._t_sum = 0.0
         self._running = True
+        # When set, the ZED capture loops skip grab() so a subclass can toggle
+        # SVO2 (enable/disable_recording) on the live camera handles without
+        # deadlocking the SDK (grab() vs recording-toggle).  Cleared by default,
+        # so rd serve behavior is unchanged; only subclasses that record while
+        # serving set it (around their recorder's start/stop).
+        self._grab_paused = threading.Event()
         # Executor for async smooth commands so policy inference overlaps motion.
         self._smooth_executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="smooth"
@@ -376,6 +413,10 @@ class RaidenPolicyServer(chiral.PolicyServer):
         # immediately and smooth_move_joints threads to abort mid-interpolation.
         self._estop_active = threading.Event()
 
+        # Live visualizer (LiveVisualizer) — owns its own Rerun session and is
+        # driven from the live buffers by _rerun_loop.  None when disabled.
+        self._viz = None
+        self._viz_full_3d = full_3d
         if visualize:
             threading.Thread(target=self._rerun_loop, daemon=True).start()
 
@@ -384,12 +425,15 @@ class RaidenPolicyServer(chiral.PolicyServer):
                 target=self._camera_loop, args=(name,), daemon=True
             ).start()
 
-        threading.Thread(target=self._proprio_loop, daemon=True).start()
+        # Set before the arms close, so the loop never reads closed arms.
+        self._proprio_stop = threading.Event()
+        self._proprio_thread = threading.Thread(target=self._proprio_loop, daemon=True)
+        self._proprio_thread.start()
 
         # Single dedicated thread for learned stereo depth inference.
         # Processes all cameras sequentially so the GPU is never contested.
         if (
-            self._stereo_method in ("ffs", "tri_stereo")
+            self._stereo_method in ("ffs", "tri_stereo", "tri_stereo_filtered")
             and self._ffs_predictor is not None
         ):
             threading.Thread(target=self._depth_inference_loop, daemon=True).start()
@@ -405,7 +449,41 @@ class RaidenPolicyServer(chiral.PolicyServer):
         print("Initializing footpedal...")
         self._robot.attach_footpedal(callback=self._trigger_estop)
 
+        if self._record_dir is not None:
+            # Every way out of this server (client disconnect, joint-delta stop,
+            # footpedal, Ctrl-C) homes the arms and ends in RobotController.close();
+            # most then os._exit().  Finalizing the recording right after close()
+            # covers them all, and the SVO finalize never competes with the motor
+            # threads while an arm is off-home.
+            _robot_close = self._robot.close
+
+            def _close_then_finish_recording():
+                # Stop the proprio loop first: the recording is finalized after
+                # close(), and a loop still reading the closed arms only errors.
+                self._proprio_stop.set()
+                if self._proprio_thread is not threading.current_thread():
+                    self._proprio_thread.join(timeout=0.5)
+                try:
+                    _robot_close()
+                finally:
+                    self._finish_recording()
+
+            self._robot.close = _close_then_finish_recording
+
         print("\nRaiden policy server ready.")
+
+    # -------------------------------------------------------------------------
+    # Extension hooks (for subclasses, e.g. an HG-DAgger loop)
+    # -------------------------------------------------------------------------
+
+    def _wants_leaders(self) -> bool:
+        """Whether __init__ should bring up the leader arms.
+
+        The base policy server (rd serve) and plain inference use the followers
+        only, so this returns False.  A subclass that lets an operator take over
+        with the passive leaders (HG-DAgger) returns True.
+        """
+        return False
 
     # -------------------------------------------------------------------------
     # Calibration helpers
@@ -414,8 +492,12 @@ class RaidenPolicyServer(chiral.PolicyServer):
     def _load_calibration(self, path: str) -> dict:
         p = Path(path)
         if p.exists():
+            from raiden.calibration.base_frame import to_runtime
+
             with open(p) as f:
-                return json.load(f)
+                return to_runtime(
+                    json.load(f)
+                )  # poses in the frame of the FK used here
         print(
             f"Note: calibration file not found at '{path}'; "
             "using default intrinsics / extrinsics."
@@ -428,6 +510,8 @@ class RaidenPolicyServer(chiral.PolicyServer):
         Intrinsics come from the SDK (already stored in _cam_handles by
         _open_cameras()); the calibration file is only used for extrinsics.
         """
+        from raiden.calibration.joint_offsets import hand_eye_joint_offsets
+
         # The calibration file nests per-camera data under a top-level "cameras" key.
         calib_cameras: dict = self._calibration.get("cameras", {})
 
@@ -485,6 +569,15 @@ class RaidenPolicyServer(chiral.PolicyServer):
                         # to the right-side-up camera frame used for serving.
                         T = T @ _R_FLIP_180
                     self._T_cam2ee[name] = T
+                    # Encoder zero offsets fitted with this hand-eye (None for
+                    # files without them); raises for a fit on another chain.
+                    dq = hand_eye_joint_offsets(he, name)
+                    if dq is not None:
+                        self._wrist_dq[name] = dq
+                        print(
+                            f"{name}: wrist pose = FK(q + dq) · E, dq = "
+                            f"{np.round(np.degrees(dq), 2).tolist()} deg"
+                        )
                 else:
                     print(
                         f"Note: hand-eye calibration missing for '{name}'; "
@@ -601,9 +694,10 @@ class RaidenPolicyServer(chiral.PolicyServer):
             "action_layout": (
                 "left_xyz(3)+right_xyz(3)+left_rot6d(6)+right_rot6d(6)+left_grip(1)+right_grip(1)"
                 if self._action_type == "ee_pose"
-                else "right_joints(7)+left_joints(7)"
+                else "left_joints(7)+right_joints(7)"
             ),
             "proprio_names": list(self.proprios.keys()),
+            "control_hz": self._control_hz,
         }
 
     async def reset(self) -> tuple[Observation, dict]:
@@ -619,9 +713,145 @@ class RaidenPolicyServer(chiral.PolicyServer):
         self._step_count = 0
         self._t_sum = 0.0
         self._robot.move_to_home_positions(simultaneous=True)
+        self._start_recording()  # no-op without --record-dir, and after the first reset
         loop = asyncio.get_running_loop()
         obs = await loop.run_in_executor(None, self._make_obs)
         return obs, {}
+
+    # -------------------------------------------------------------------------
+    # Rollout recording (--record-dir)
+    # -------------------------------------------------------------------------
+
+    def _start_recording(self) -> None:
+        """Start the recording once the arms are home (the first reset()).
+
+        Each ZED's own capture thread enables SVO2 between two grabs: a toggle
+        that overlaps grab() deadlocks the SDK.
+        """
+        with self._rec_lock:
+            if self._record_dir is None or self._rec_state != "off":
+                return
+            self._rec_state = "on"
+        (self._record_dir / "cameras").mkdir(parents=True, exist_ok=True)
+        for name, handle in self._cam_handles.items():
+            if handle["type"] == "zed":
+                handle["rec_request"] = "start"
+            elif handle["type"] == "camera":
+                # A Camera-interface camera (e.g. a simulated one) records in
+                # its own format as its capture loop grabs.
+                camera = handle["camera"]
+                path = (
+                    self._record_dir
+                    / "cameras"
+                    / f"{name}.{camera.recording_extension.lstrip('.')}"
+                )
+                try:
+                    t0 = time.time_ns()
+                    camera.start_recording(path, compression=self._record_compression)
+                    self._rec_cam_start_ns[name] = t0
+                    handle["rec_on"] = True
+                except Exception as e:  # noqa: BLE001 - never stop the camera feed
+                    print(f"[record] {name}: recording start failed: {e}", flush=True)
+
+    def _toggle_svo(self, name: str, handle: dict, request: str) -> None:
+        """Runs on the camera's capture thread, between two grabs."""
+        try:
+            if request == "start":
+                import pyzed.sl as sl
+
+                from raiden.cameras.zed import _SVO_COMPRESSION
+
+                params = sl.RecordingParameters()
+                params.compression_mode = _SVO_COMPRESSION.get(
+                    self._record_compression.lower(), sl.SVO_COMPRESSION_MODE.H264
+                )
+                params.video_filename = str(
+                    self._record_dir / "cameras" / f"{name}.svo2"
+                )
+                t0 = time.time_ns()
+                status = handle["camera"].enable_recording(params)
+                if status != sl.ERROR_CODE.SUCCESS:
+                    raise RuntimeError(str(status))
+                self._rec_cam_start_ns[name] = t0
+                handle["rec_on"] = True
+            elif handle.get("rec_on"):
+                handle["camera"].disable_recording()
+                handle["rec_on"] = False
+        except Exception as e:  # noqa: BLE001 - a recording fault must never stop the camera feed
+            print(f"[record] {name}: SVO2 {request} failed: {e}", flush=True)
+
+    def _finish_recording(self) -> None:
+        """Close the SVO2 files and write robot_data.npz + recording.json (idempotent)."""
+        with self._rec_lock:
+            if self._rec_state != "on":
+                return
+            self._rec_state = "done"  # the proprio loop stops logging here
+        try:
+            zeds = {n: h for n, h in self._cam_handles.items() if h["type"] == "zed"}
+            if self._running:
+                for handle in zeds.values():
+                    handle["rec_request"] = "stop"
+                deadline = time.monotonic() + 20.0
+                while (
+                    any(h.get("rec_on") for h in zeds.values())
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.05)
+            for handle in zeds.values():
+                if handle.get("rec_on"):  # capture loops already ended (close())
+                    handle["camera"].disable_recording()
+                    handle["rec_on"] = False
+            for name, handle in self._cam_handles.items():
+                if handle["type"] == "camera" and handle.get("rec_on"):
+                    try:
+                        handle["camera"].stop_recording()
+                    except Exception as e:  # noqa: BLE001
+                        print(
+                            f"[record] {name}: recording stop failed: {e}", flush=True
+                        )
+                    handle["rec_on"] = False
+            rows = list(self._rec_rows)
+            if rows:
+                left = np.asarray([r[1] for r in rows], dtype=np.float32)
+                right = np.asarray([r[2] for r in rows], dtype=np.float32)
+                # before the first action the arms hold where they are
+                cmd = np.asarray(
+                    [
+                        np.concatenate([r[1], r[2]]) if r[3] is None else r[3]
+                        for r in rows
+                    ],
+                    dtype=np.float32,
+                )
+                # the keys rd record writes (and rd convert reads)
+                np.savez_compressed(
+                    self._record_dir / "robot_data.npz",
+                    timestamps=np.asarray([r[0] for r in rows], dtype=np.int64),
+                    follower_l_joint_pos_7d=left,
+                    follower_r_joint_pos_7d=right,
+                    follower_l_joint_cmd=cmd[:, :DOF],
+                    follower_r_joint_cmd=cmd[:, DOF : DOF * 2],
+                    follower_l_joint_pos=left[:, :6],
+                    follower_r_joint_pos=right[:, :6],
+                    follower_l_gripper_pos=left[:, 6:7],
+                    follower_r_gripper_pos=right[:, 6:7],
+                    control_source=np.zeros(len(rows), dtype=np.int64),
+                )
+            info = {
+                "cameras": sorted(self._rec_cam_start_ns),
+                "camera_start_times_ns": self._rec_cam_start_ns,
+                "camera_fps": 30,
+                "compression": self._record_compression,
+                "rotate180": sorted(n for n in zeds if n in _FLIP_CAMERAS),
+                "robot_frames": len(rows),
+                "duration_s": (rows[-1][0] - rows[0][0]) / 1e9 if rows else 0.0,
+            }
+            (self._record_dir / "recording.json").write_text(json.dumps(info, indent=2))
+            print(
+                f"[record] {len(rows)} robot frames, {len(info['cameras'])} camera(s) -> {self._record_dir}",
+                flush=True,
+            )
+        except Exception as e:  # noqa: BLE001 - never keep the process from exiting
+            print(f"[record] finish failed: {type(e).__name__}: {e}", flush=True)
 
     async def apply_action(self, action: np.ndarray) -> None:
         """Fire-and-forget action application (chiral non-blocking API).
@@ -800,8 +1030,7 @@ class RaidenPolicyServer(chiral.PolicyServer):
             [l_xyz(3), r_xyz(3), l_rot6d(6), r_rot6d(6), l_grip(1), r_grip(1)]
 
         Poses are in each arm's own base frame (left arm in left-base frame,
-        right arm in right-base frame) — same convention as the stored action
-        in ``lowdim.npz``.
+        right arm in right-base frame).
 
         Returns:
             (14,) float32 joint command — left arm first, then right arm,
@@ -888,7 +1117,7 @@ class RaidenPolicyServer(chiral.PolicyServer):
     def _smooth_command(
         self, prev_cmd: Optional[np.ndarray], joint_cmd: np.ndarray
     ) -> None:
-        """Interpolate from prev_cmd to joint_cmd over one control period.
+        """Interpolate from prev_cmd to joint_cmd over one control period (1 / control_hz).
 
         Both arms are commanded together in each interpolation step so they
         stay in sync.  Interpolates between the previous and current
@@ -901,7 +1130,7 @@ class RaidenPolicyServer(chiral.PolicyServer):
             joint_cmd: (14,) float32 — left arm (7) then right arm (7).
         """
         steps = 10
-        dt = (1.0 / _CONTROL_HZ) / steps
+        dt = (1.0 / self._control_hz) / steps
 
         # Read start positions once before the loop.
         if prev_cmd is not None:
@@ -983,12 +1212,20 @@ class RaidenPolicyServer(chiral.PolicyServer):
     # Observation construction (overrides base class to add dynamic extrinsics)
     # -------------------------------------------------------------------------
 
-    def _make_obs(self) -> Observation:
+    def _make_obs(self, timestamp: Optional[float] = None) -> Observation:
         """Snapshot all buffers and compute per-step wrist camera extrinsics.
 
         All joint states are interpolated to the reference camera's latest frame
         arrival time so the observation is temporally coherent across cameras and
         the proprioception stream.
+
+        Args:
+            timestamp: If given, override the returned ``Observation.timestamp``
+                with this value (e.g. a synthetic step-based clock the inference
+                loop passes so the model sees monotonic step times).  Proprio /
+                camera interpolation still uses the ZED-clock reference time —
+                only the reported observation timestamp changes.  ``None``
+                (default) keeps the original behavior (reference ZED time).
         """
         # Reference timestamp: the reference camera's arrival time shifted onto
         # the unified time axis (arrival_ts + phase_offset).
@@ -1019,6 +1256,16 @@ class RaidenPolicyServer(chiral.PolicyServer):
                 image = self.images[c.name].copy()
                 depth = self.depths[c.name].copy() if c.name in self.depths else None
                 intrinsics = self.intrinsics[c.name].copy()
+                if c.name not in self._cam_capture_ts_ns:
+                    # A camera that failed to open never lands here. Name the real fault instead
+                    # of raising a bare KeyError that reads like a websocket problem.
+                    raise RuntimeError(
+                        f"camera {c.name!r} never initialised -- it produced no frame, so there is "
+                        f"no capture timestamp. Cameras that DID initialise: "
+                        f"{sorted(self._cam_capture_ts_ns)}. Look for a ZED open-failed line for "
+                        f"{c.name!r} in the [infer] log; if the SDK lists it AVAILABLE but open() "
+                        f"fails, replug or power-cycle that camera."
+                    )
                 cam_ts = self._cam_capture_ts_ns[c.name]
 
             cameras.append(
@@ -1072,7 +1319,9 @@ class RaidenPolicyServer(chiral.PolicyServer):
             ].astype(np.float32)
 
         return Observation(
-            cameras=cameras, proprios=proprios, timestamp=ref_ts_ns * 1e-9
+            cameras=cameras,
+            proprios=proprios,
+            timestamp=(timestamp if timestamp is not None else ref_ts_ns * 1e-9),
         )
 
     def _read_proprio(self, name: str) -> Optional[np.ndarray]:
@@ -1092,7 +1341,10 @@ class RaidenPolicyServer(chiral.PolicyServer):
 
         Scene cameras return their static matrix.  Wrist cameras compute::
 
-            T_left_base→cam = [T_left_base_from_right_base @] FK(q[:6]) @ T_cam→ee
+            T_left_base→cam = [T_left_base_from_right_base @] FK(q[:6] + dq) @ T_cam→ee
+
+        where ``dq`` are the encoder zero offsets fitted with that hand-eye
+        (zero when the calibration has none; ``raiden.calibration.joint_offsets``).
         """
         arm = _WRIST_CAMERA_ARM.get(camera_name)
         if arm is None or camera_name not in self._T_cam2ee:
@@ -1105,12 +1357,14 @@ class RaidenPolicyServer(chiral.PolicyServer):
             return np.eye(4, dtype=np.float64)
 
         try:
+            dq = self._wrist_dq.get(camera_name)
+            q_cam = q[:6] if dq is None else np.asarray(q[:6], dtype=np.float64) + dq
             if arm == "left":
                 with _kin_l_lock:
-                    T_base_to_ee = _fk_padded(_get_kin_l(), q[:6])
+                    T_base_to_ee = _fk_padded(_get_kin_l(), q_cam)
             else:
                 with _kin_r_lock:
-                    T_base_to_ee = _fk_padded(_get_kin_r(), q[:6])
+                    T_base_to_ee = _fk_padded(_get_kin_r(), q_cam)
             T = T_base_to_ee @ T_cam2ee
 
             if arm == "right" and self._T_left_base_from_right_base is not None:
@@ -1132,10 +1386,18 @@ class RaidenPolicyServer(chiral.PolicyServer):
             try:
                 if cam_type == "zed":
                     handle = self._open_zed(int(serial))
-                else:
+                elif cam_type == "realsense":
                     handle = self._open_realsense(str(serial))
+                else:
+                    # Any other camera (e.g. from a hardware backend such as
+                    # the simulator) is served through the Camera interface.
+                    handle = self._open_interface_camera(name)
                 self._cam_handles[name] = handle
-                if cam_type == "zed" and self._stereo_method in ("ffs", "tri_stereo"):
+                if cam_type == "zed" and self._stereo_method in (
+                    "ffs",
+                    "tri_stereo",
+                    "tri_stereo_filtered",
+                ):
                     self._stereo_calib[name] = (handle["fx"], handle["baseline"])
                 print(
                     f"  ✓ Opened {cam_type} camera '{name}' "
@@ -1154,7 +1416,8 @@ class RaidenPolicyServer(chiral.PolicyServer):
         params.camera_fps = 30
         params.depth_mode = (
             sl.DEPTH_MODE.NONE
-            if self._no_depth or self._stereo_method in ("ffs", "tri_stereo")
+            if self._no_depth
+            or self._stereo_method in ("ffs", "tri_stereo", "tri_stereo_filtered")
             else sl.DEPTH_MODE.NEURAL_LIGHT
         )
         params.coordinate_units = sl.UNIT.METER
@@ -1194,7 +1457,7 @@ class RaidenPolicyServer(chiral.PolicyServer):
             "stereo_seq": 0,
             "last_depth_seq": -1,
         }
-        if self._stereo_method in ("ffs", "tri_stereo"):
+        if self._stereo_method in ("ffs", "tri_stereo", "tri_stereo_filtered"):
             handle["fx"] = float(cal.fx)
             handle["baseline"] = float(abs(cal_params.get_camera_baseline()))
         return handle
@@ -1227,6 +1490,18 @@ class RaidenPolicyServer(chiral.PolicyServer):
             "intrinsics": K,
         }
 
+    def _open_interface_camera(self, name: str) -> dict:
+        camera = self._raiden_cam_cfg.create_camera(name)
+        camera.open(enable_depth=True)
+        K, _, (w, h) = camera.get_intrinsics()
+        return {
+            "type": "camera",
+            "camera": camera,
+            "h": int(h),
+            "w": int(w),
+            "intrinsics": np.asarray(K, dtype=np.float64),
+        }
+
     def _camera_loop(self, name: str) -> None:
         handle = self._cam_handles.get(name)
         if handle is None:
@@ -1234,8 +1509,38 @@ class RaidenPolicyServer(chiral.PolicyServer):
         flip = name in _FLIP_CAMERAS
         if handle["type"] == "zed":
             self._zed_capture_loop(name, handle, flip)
+        elif handle["type"] == "camera":
+            self._interface_capture_loop(name, handle, flip)
         else:
             self._realsense_capture_loop(name, handle, flip)
+
+    def _interface_capture_loop(self, name: str, handle: dict, flip: bool) -> None:
+        """Serve a camera through Camera.grab()/get_frame() (wall-clock stamps)."""
+        camera = handle["camera"]
+        while self._running:
+            if not camera.grab():
+                time.sleep(0.01)
+                continue
+            frame = camera.get_frame()
+            color_bgr, depth = frame.color, frame.depth
+            if flip:
+                color_bgr = cv2.rotate(color_bgr, cv2.ROTATE_180)
+                if depth is not None:
+                    depth = cv2.rotate(depth, cv2.ROTATE_180)
+            if self._resize is not None:
+                h_out, w_out = self._resize
+                color_bgr = cv2.resize(
+                    color_bgr, (w_out, h_out), interpolation=cv2.INTER_LANCZOS4
+                )
+                if depth is not None:
+                    depth = cv2.resize(
+                        depth, (w_out, h_out), interpolation=cv2.INTER_NEAREST
+                    )
+            self.update_image(name, color_bgr[..., ::-1].copy())
+            if depth is not None and name in self.depths:
+                self.update_depth(name, depth.astype(np.float32))
+            with self._cam_ts_locks[name]:
+                self._cam_capture_ts_ns[name] = frame.timestamp_ns
 
     def _zed_capture_loop(self, name: str, handle: dict, flip: bool) -> None:
         import pyzed.sl as sl
@@ -1245,13 +1550,24 @@ class RaidenPolicyServer(chiral.PolicyServer):
         depth_mat = handle["depth_mat"]
         right_mat = handle["right_mat"]
         use_learned_stereo = (
-            self._stereo_method in ("ffs", "tri_stereo")
+            self._stereo_method in ("ffs", "tri_stereo", "tri_stereo_filtered")
             and self._ffs_predictor is not None
         )
         runtime = sl.RuntimeParameters(
             confidence_threshold=99, texture_confidence_threshold=100
         )
         while self._running:
+            rec_request = handle.pop("rec_request", None)
+            if rec_request is not None:
+                self._toggle_svo(name, handle, rec_request)
+            # HG-DAgger: a DaggerRecorder toggles SVO2 recording
+            # (enable/disable_recording) on this same live handle between
+            # episodes.  A concurrent grab() during that toggle deadlocks the
+            # ZED SDK, so quiesce grabbing while _grab_paused is set.  Default
+            # clear → no behavior change for rd serve.
+            if self._grab_paused.is_set():
+                time.sleep(0.02)
+                continue
             if cam.grab(runtime) == sl.ERROR_CODE.SUCCESS:
                 # Record hardware capture timestamp immediately after grab, before
                 # any processing, so it matches the ZED clock used in the recorder.
@@ -1281,7 +1597,7 @@ class RaidenPolicyServer(chiral.PolicyServer):
                     if self._resize is not None:
                         h_out, w_out = self._resize
                         depth = cv2.resize(
-                            depth, (w_out, h_out), interpolation=cv2.INTER_LANCZOS4
+                            depth, (w_out, h_out), interpolation=cv2.INTER_NEAREST
                         )
                     if name in self.depths:
                         self.update_depth(name, depth)
@@ -1329,7 +1645,7 @@ class RaidenPolicyServer(chiral.PolicyServer):
                         color_bgr, (w_out, h_out), interpolation=cv2.INTER_LANCZOS4
                     )
                     depth = cv2.resize(
-                        depth, (w_out, h_out), interpolation=cv2.INTER_LANCZOS4
+                        depth, (w_out, h_out), interpolation=cv2.INTER_NEAREST
                     )
                 # Serve RGB to the policy.
                 self.update_image(name, color_bgr[..., ::-1].copy())
@@ -1372,7 +1688,7 @@ class RaidenPolicyServer(chiral.PolicyServer):
                     if self._resize is not None:
                         h_out, w_out = self._resize
                         depth = cv2.resize(
-                            depth, (w_out, h_out), interpolation=cv2.INTER_LANCZOS4
+                            depth, (w_out, h_out), interpolation=cv2.INTER_NEAREST
                         )
                     if name in self.depths:
                         self.update_depth(name, depth)
@@ -1396,7 +1712,7 @@ class RaidenPolicyServer(chiral.PolicyServer):
         (Unix ns) to match the training data clock.
         """
         target_dt = 1.0 / 100.0
-        while self._running:
+        while self._running and not self._proprio_stop.is_set():
             loop_start = time.monotonic()
             try:
                 # Timestamp before reading — matches recorder._robot_loop.
@@ -1413,6 +1729,22 @@ class RaidenPolicyServer(chiral.PolicyServer):
                     obs = obs_all["follower_l"]
                     updates["follower_l_joint_pos"] = np.concatenate(
                         [obs["joint_pos"], obs["gripper_pos"].reshape(1)]
+                    )
+
+                # the robot log ends where the episode does (e-stop / client gone),
+                # not after the hold + homing that follows
+                if (
+                    self._rec_state == "on"
+                    and len(updates) == 2
+                    and not self._estop_active.is_set()
+                ):
+                    self._rec_rows.append(
+                        (
+                            ts,
+                            updates["follower_l_joint_pos"],
+                            updates["follower_r_joint_pos"],
+                            self._last_joint_cmd,
+                        )
                     )
 
                 for name, val in updates.items():
@@ -1433,37 +1765,69 @@ class RaidenPolicyServer(chiral.PolicyServer):
     # -------------------------------------------------------------------------
 
     def _rerun_loop(self) -> None:
-        """Stream camera images to a Rerun viewer at 30 FPS.
+        """Drive the LiveVisualizer from the server's live buffers at ~30 FPS.
 
-        Uses the same image buffers filled by the camera capture loops, so
-        visualization adds no extra camera I/O.  Starts a gRPC + web server
-        so the viewer is accessible from a browser or via SSH tunnel.
+        Reuses the same ``LiveVisualizer`` shown during teleop and replay, so
+        the viewer renders the 3D robot mesh, joint plots, EE trails and camera
+        feeds — driven entirely from the image/proprio buffers the capture and
+        proprio loops already fill (no extra camera or robot I/O).
+
+        Note: the visualizer logs cameras under their *canonical* names
+        (``left_wrist_camera`` etc.).  The server uses those same names, so the
+        wrist-camera 3D poses computed by ``update_joints`` line up with the
+        camera frustums.
         """
-        from urllib.parse import quote
+        from raiden.visualizer import LiveVisualizer
 
-        import rerun as rr
+        viz = LiveVisualizer(overlay_mode=not self._viz_full_3d)
+        viz.start(calibration_file=self._calibration_file)
+        self._viz = viz
 
-        rr.init("raiden_server")
-        grpc_port = 9878
-        web_port = 9877
-        server_uri = rr.serve_grpc(grpc_port=grpc_port)
-        rr.serve_web_viewer(web_port=web_port, open_browser=False)
-        viewer_url = f"http://localhost:{web_port}?url={quote(server_uri, safe='')}"
-        print(f"\nRerun viewer:    {viewer_url}")
-        print(
-            f"SSH tunnel:      ssh -L {web_port}:localhost:{web_port}"
-            f" -L {grpc_port}:localhost:{grpc_port} <host>"
-        )
+        # Cameras served by this run, so we only push buffers that exist.
+        cam_names = [c.name for c in self._configs]
 
+        # Stream downsampled images (320 wide @ ~10 Hz, source aspect ratio —
+        # the contour overlay is drawn in the camera's 16:9 frame and would
+        # misalign on a squashed 4:3 panel) to avoid saturating the
+        # connection. The policy still receives full-resolution images; this
+        # only affects visualization.
+        _VIZ_W = 320
         target_dt = 1.0 / 30.0
+        joint_decim = 3  # joints/mesh at ~10 Hz
+        cam_decim = 3  # camera feeds at ~10 Hz (matches teleop)
         frame_idx = 0
         while self._running:
             loop_start = time.monotonic()
-            rr.set_time("frame", sequence=frame_idx)
-            for c in self._configs:
-                with self._locks[c.name]:
-                    img = self.images[c.name].copy()
-                rr.log(f"cameras/{c.name}", rr.Image(img))
+
+            # Joints + 3D mesh + EE trails.
+            if frame_idx % joint_decim == 0:
+                q_l = self._read_proprio("follower_l_joint_pos")
+                q_r = self._read_proprio("follower_r_joint_pos")
+                if q_l is not None or q_r is not None:
+                    viz.update_joints(left_joint_pos=q_l, right_joint_pos=q_r)
+
+            # Camera feeds (2D panels + 3D frustums + point clouds), downsampled.
+            if frame_idx % cam_decim == 0:
+                for name in cam_names:
+                    with self._locks[name]:
+                        img = self.images[name].copy()
+                        depth = (
+                            self.depths[name].copy() if name in self.depths else None
+                        )
+                    # Undo the 180° rotation for upside-down cameras so the streamed images
+                    # match the raw calibration used for camera pose and intrinsics.
+                    if name in _FLIP_CAMERAS:
+                        img = cv2.rotate(img, cv2.ROTATE_180)
+                        if depth is not None:
+                            depth = cv2.rotate(depth, cv2.ROTATE_180)
+                    _h, _w = img.shape[:2]
+                    img = cv2.resize(
+                        img,
+                        (_VIZ_W, int(round(_VIZ_W * _h / _w))),
+                        interpolation=cv2.INTER_NEAREST,
+                    )
+                    viz.update_camera(name, img, depth=depth)
+
             frame_idx += 1
             elapsed = time.monotonic() - loop_start
             remaining = target_dt - elapsed
@@ -1479,10 +1843,13 @@ class RaidenPolicyServer(chiral.PolicyServer):
         self._running = False
         self._smooth_executor.shutdown(wait=False)
         time.sleep(0.1)
+        if self._viz is not None:
+            self._viz.stop()
         self._robot.shutdown()
+        self._finish_recording()  # normally done by the wrapped robot close()
         for handle in self._cam_handles.values():
             try:
-                if handle["type"] == "zed":
+                if handle["type"] in ("zed", "camera"):
                     handle["camera"].close()
                 else:
                     handle["pipeline"].stop()
@@ -1509,6 +1876,10 @@ def run_server(
     no_depth: bool = False,
     resize_images_size: Optional[Tuple[int, int]] = (384, 384),
     visualize: bool = False,
+    full_3d: bool = False,
+    control_hz: float = _CONTROL_HZ,
+    record_dir: str = "",
+    record_compression: str = "h264",
 ) -> None:
     """Start the Raiden chiral policy server."""
     from raiden._config import CALIBRATION_FILE, CAMERA_CONFIG
@@ -1527,6 +1898,10 @@ def run_server(
         no_depth=no_depth,
         resize_images_size=resize_images_size,
         visualize=visualize,
+        full_3d=full_3d,
+        control_hz=control_hz,
+        record_dir=record_dir,
+        record_compression=record_compression,
     )
     try:
         server.run()

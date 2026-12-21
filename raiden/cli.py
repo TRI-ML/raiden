@@ -1,38 +1,59 @@
 #!/usr/bin/env python3
 """Command-line interface for Raiden teleoperation toolkit"""
 
-import json
+import os
 import sys
+
+# MUJOCO_GL must be selected BEFORE mujoco is first imported. Several raiden
+# imports below (recorder, robot.replay, robot.teleop, visualizer) pull mujoco
+# transitively, so the per-script `setdefault` in the fidex calibration modules
+# runs too late — mujoco would already have locked in the glfw backend, which
+# needs an X11 display and dies on headless stations (russet) with
+# "GLFWError: X11: The DISPLAY environment variable is missing". Default to EGL
+# here; an explicit MUJOCO_GL in the environment still wins (setdefault).
+# EGL is Linux-only; macOS offscreen rendering uses CGL.
+if sys.platform == "darwin":
+    os.environ.setdefault("MUJOCO_GL", "cgl")
+else:
+    os.environ.setdefault("MUJOCO_GL", "egl")
+    os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+
+import json
 from dataclasses import dataclass, field
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 
 import tyro
 
 from raiden._config import (
     CALIBRATION_FILE,
-    CALIBRATION_POSES_FILE,
+    CALIBRATION_REFERENCE,
     CAMERA_CONFIG,
+    FIDEX_CALIBRATION_POSES,
+    HANDEYE_CALIBRATION_POSES,
     SPACEMOUSE_CONFIG,
+    TACTILE_CONFIG,
     WEIGHTS_DIR,
+    rig_file,
+    rig_file_for_write,
 )
 from raiden.calibration.recorder import run_calibration_pose_recording
 from raiden.calibration.runner import CalibrationRunner
-from raiden.control import build_interface
-from raiden.converter import convert_task, select_tasks
+from raiden.tactile.identify import DEFAULT_NAMES as DEFAULT_TACTILE_NAMES
+from raiden.control import ControlMode, build_interface
 from raiden.recorder import run_recording
 from raiden.robot.replay import run_replay
 from raiden.robot.teleop import run_bimanual_teleop
-from raiden.shardify import ShardifyConfig, run_shardify, select_processed_task
-from raiden.utils import select_processed_recording, select_recording
-from raiden.visualizer import select_task_and_episode, visualize_recording
+from raiden.utils import select_raw_tasks, select_recording
 
 
 @dataclass
 class TeleopCommand:
     """Start bimanual teleoperation with improved synchronization"""
 
-    control: Literal["leader", "spacemouse"] = "leader"
-    """Control mode: leader-follower arms or SpaceMouse EE velocity control"""
+    control: ControlMode = "leader"
+    """Controller: leader (YAM teaching handles), spacemouse (EE velocity), gello
+    (passive GELLO leaders), vr (VR hand controllers, EE pose) or viser (mouse
+    gizmos in the backend's 3D view, with --sim)"""
 
     arms: Literal["bimanual", "single"] = "bimanual"
     """Which arms to use: both (bimanual) or left arm only (single)"""
@@ -55,22 +76,82 @@ class TeleopCommand:
     invert_rotation: bool = False
     """Negate all SpaceMouse rotation axes (spacemouse mode only)"""
 
+    vr_source: str = "quest"
+    """VR source to read the hand controllers from; python -m raiden.control.vr.source
+    lists the installed ones (vr mode only)"""
+
+    vr_scale: float = 1.0
+    """Meters the gripper moves per meter of hand motion; rotation is always 1:1
+    (vr mode only)"""
+
+    visualize: bool = False
+    """Live viewer (Rerun): camera panels with the robot CONTOUR OVERLAY
+    (projected via the calibration — outline hugging the arms = calibration
+    good) + joint plots. Add --3d for the 3D scene."""
+
+    full_3d: Annotated[bool, tyro.conf.arg(name="3d")] = False
+    """(--3d) With --visualize: also show the full 3D scene (depth
+    pointclouds, robot mesh, camera frustums). Heavier: enables NEURAL depth
+    on the ZEDs."""
+
+    calibration_file: str = ""
+    """Calibration JSON for the visualizer/overlay (default:
+    ~/.config/raiden/calibration_results.json). e.g. --calibration-file ~/.config/raiden/cal_fidex.json."""
+
+    viz_port: int = 9877
+    """Web port for the Rerun viewer (default: 9877)"""
+
+    viz_width: int = 320
+    """Streamed camera panel width in px (aspect preserved). Higher = sharper
+    panels, more bandwidth."""
+
 
 @dataclass
 class RecordCommand:
     """Record a demonstration with cameras and robot data"""
 
-    control: Literal["leader", "spacemouse"] = "leader"
-    """Control mode: leader-follower arms or SpaceMouse EE velocity control"""
+    control: ControlMode = "leader"
+    """Controller: leader (YAM teaching handles), spacemouse (EE velocity), gello
+    (passive GELLO leaders), vr (VR hand controllers, EE pose) or viser (mouse
+    gizmos in the backend's 3D view, with --sim)"""
+
+    task: str = ""
+    """Task to record (a name in the recording database); empty: choose with fzf"""
+
+    teacher: str = ""
+    """Teacher recording (created if new); empty: choose with fzf"""
 
     data_dir: str = "data"
     """Root data directory (default: ./data); episodes go to <data_dir>/raw/<task>/"""
 
-    s3_bucket: Optional[str] = None
-    """S3 bucket name for uploading recordings (optional)"""
+    autocal: bool = True
+    """Refresh scene/ego extrinsics from the base boards at session start
+    (~9s, cameras only, non-fatal). Use --no-autocal to skip."""
 
-    s3_prefix: str = "demonstrations"
-    """S3 prefix/folder for uploads (default: demonstrations)"""
+    visualize: bool = False
+    """Stream camera panels with the robot contour overlay (calibration
+    check, same as teleop) + joint plots. Add --3d for the 3D scene."""
+
+    full_3d: Annotated[bool, tyro.conf.arg(name="3d")] = False
+    """(--3d) With --visualize: also show the full 3D scene (robot mesh,
+    camera frustums, point clouds)"""
+
+    viz_width: int = 320
+    """Streamed camera panel width in px (with --visualize)"""
+
+    no_tactile: bool = False
+    """Record without the tactile sensors even when
+    ~/.config/raiden/tactile.json exists"""
+
+    tactile_preview: bool = False
+    """Show every tactile pad live in a window for the whole session (needs the
+    opentac extra's matplotlib); the panels zero at each episode's start"""
+
+    s3_bucket: Optional[str] = None
+    """S3 bucket for uploads (default: RAIDEN_S3_BUCKET; accepts s3://bucket/prefix form)"""
+
+    s3_prefix: Optional[str] = None
+    """S3 base prefix; recordings go to <prefix>/raw/<task>/ (default: RAIDEN_S3_BASE_PREFIX, else demonstrations)"""
 
     spacemouse_path_r: str = "/dev/hidraw7"
     """hidraw path for the right-arm SpaceMouse (spacemouse mode only)"""
@@ -87,8 +168,43 @@ class RecordCommand:
     invert_rotation: bool = False
     """Negate all SpaceMouse rotation axes (spacemouse mode only)"""
 
+    vr_source: str = "quest"
+    """VR source to read the hand controllers from; python -m raiden.control.vr.source
+    lists the installed ones (vr mode only)"""
+
+    vr_scale: float = 1.0
+    """Meters the gripper moves per meter of hand motion; rotation is always 1:1
+    (vr mode only)"""
+
     arms: Literal["bimanual", "single"] = "bimanual"
     """Which arms to use: both (bimanual) or left arm only (single)"""
+
+
+@dataclass
+class CalibrateGelloCommand:
+    """Calibrate a passive GELLO leader: find joint offsets and save its config"""
+
+    port: str
+    """Dynamixel serial port, e.g. /dev/serial/by-id/usb-FTDI_...-port0"""
+
+    nickname: Optional[str] = None
+    """Device nickname (config saved to ~/.config/raiden/gello/<nickname>.json). If
+    omitted, a starter-Pokémon name is suggested for confirmation"""
+
+    side: Optional[Literal["left", "right"]] = None
+    """If set, also assign this device to that arm in ~/.config/raiden/gello_teleop.json"""
+
+    baudrate: int = 57600
+    """Dynamixel baudrate (GELLO default: 57600)"""
+
+    start_joints: tuple[float, float, float, float, float, float] = (0, 0, 0, 0, 0, 0)
+    """The 6-DoF pose (radians) the GELLO is parked at during calibration (default:
+    follower home = zeros)"""
+
+    joint_signs: tuple[float, float, float, float, float, float] = (1, -1, -1, -1, 1, 1)
+    """Per-joint sign (±1) of this GELLO. Default matches the standard build (joint 3
+    flipped). Offsets are solved against these; pass your device's pattern if it
+    differs"""
 
 
 _CAN_BITRATE = 1000000
@@ -146,6 +262,56 @@ class MakeTriStereoEngineCommand:
 
 
 @dataclass
+class AlignCommand:
+    """Align the station to its reference configuration (`rd align`).
+
+    Shows each camera's live feed with a grid where the boards should be
+    (per the reference calibration) and the DETECTED board colored
+    red -> green as the camera approaches the reference pose.
+    Cameras only, no robots."""
+
+    calibration_file: str = ""
+    """Calibration to align against. Default: the blessed reference placement
+    (calibration_reference.json), falling back to the last calibration."""
+
+    pick: bool = False
+    """Interactively pick (fzf) a collected task + episode and align against
+    its calibration snapshot
+    (<data_dir>/raw/<task>/<episode>/calibration_results.json)."""
+
+    data_dir: str = "data"
+    """Root data directory holding raw/<task> recordings (used with --pick)"""
+
+    camera_config_file: str = CAMERA_CONFIG
+    """Path to camera.json"""
+
+    green_mm: float = 10.0
+    """Translation tolerance for 'aligned' (mm)"""
+
+    green_deg: float = 5.0
+    """Rotation tolerance for 'aligned' (degrees)"""
+
+    no_zoom: bool = False
+    """Show full camera frames instead of zooming to the boards"""
+
+    arms: bool = False
+    """Station setup, step 1: show only the arm placement (worked from the
+    left board: the left-right spacing to the right board, then its
+    forward-back offset) against the reference, so the right arm can be placed
+    before the cameras are aligned. The cameras only need to see both boards.
+    Then run without --arms to align the cameras."""
+
+    arms_mm: float = 5.0
+    """Arm left-right spacing tolerance (mm)"""
+
+    arms_fwd_mm: float = 10.0
+    """Arm forward-back offset tolerance (mm)"""
+
+    viz_port: int = 9877
+    """Rerun web viewer port"""
+
+
+@dataclass
 class ConsoleCommand:
     pass
 
@@ -156,14 +322,59 @@ class ListDevicesCommand:
 
 
 @dataclass
+class ListTactileCommand:
+    pass
+
+
+@dataclass
+class IdentifyTactileCommand:
+    """Name each tactile device by pressing its pad, and save the names.
+
+    Every board plugged in is opened, a baseline is taken with nothing touching
+    the pads, then each pad is asked for in turn: press and hold it, and the one
+    board that responds gets that name. The names go into tactile.json; its other
+    settings are kept and the previous file is saved as tactile.json.bak.
+    """
+
+    names: List[str] = field(default_factory=lambda: list(DEFAULT_TACTILE_NAMES))
+    """Pad names, in the order they are asked for; one per board plugged in.
+    Arm first, then finger, both left or right as seen from behind the arm."""
+
+    config_file: str = TACTILE_CONFIG
+    """tactile.json to write"""
+
+    min_counts: int = 400
+    """A taxel counts as pressed this far above its baseline (ADC counts).
+    Raise it if pads read as pressed when nobody touches them."""
+
+    min_taxels: int = 10
+    """A pad counts as pressed with at least this many pressed taxels"""
+
+    no_viewer: bool = False
+    """Do not open the live window that shows every pad while identifying"""
+
+
+@dataclass
 class RecordCalibrationPosesCommand:
-    """Record robot poses for camera calibration"""
+    """Record robot poses for camera calibration.
 
-    min_poses: int = 5
-    """Minimum number of poses to record (default: 5)"""
+    target selects which calibration flow the poses are for (and thus the
+    default file they're written to, so the two flows never collide):
+      - handeye : ChArUco hand-eye/scene poses -> calibration_poses.json
+      - fidex   : fidex wrist-cal poses (replayed by `rd calibrate
+                  --method=fidex`) -> wrist_calibration_poses.json
+    """
 
-    output_file: str = CALIBRATION_POSES_FILE
-    """Path to save calibration poses"""
+    target: Literal["handeye", "fidex"] = "handeye"
+    """Which calibration flow these poses feed (default: handeye)"""
+
+    min_poses: int = 0
+    """Minimum number of poses to record. 0 -> the target's default
+    (handeye: 5, fidex: 1 — the wrist flow needs a single per-arm pose)."""
+
+    output_file: str = ""
+    """Path to save poses. Empty -> the target's default file
+    (handeye: calibration_poses.json, fidex: wrist_calibration_poses.json)."""
 
     control: Literal["leader", "spacemouse"] = "leader"
     """Control mode: leader-follower arms or SpaceMouse EE velocity control"""
@@ -186,10 +397,24 @@ class RecordCalibrationPosesCommand:
 
 @dataclass
 class CalibrateCommand:
-    """Run camera calibration using recorded poses"""
+    """Run camera calibration.
 
-    poses_file: str = CALIBRATION_POSES_FILE
-    """Path to recorded calibration poses"""
+    method selects the calibration system:
+      - handeye : original ChArUco hand-eye + scene calibration from
+                  pre-recorded poses (calibrates ALL cameras in one run)
+      - fidex   : fiducial-board scene/ego calibration, then wrist hand-eye.
+                  The wrist stage replays recorded poses (see
+                  `rd record_calibration_poses --target fidex`); if no
+                  poses file is present it falls back to the manual 3-press flow.
+    """
+
+    method: Literal["handeye", "fidex"] = "fidex"
+    """Calibration system to run (default: fidex fiducial boards; handeye =
+    original ChArUco flow from recorded poses)"""
+
+    poses_file: str = ""
+    """Path to recorded poses. Empty -> the method's rig_config default
+    (fidex_calibration_poses.json / handeye_calibration_poses.json)."""
 
     output_file: str = CALIBRATION_FILE
     """Path to save calibration results"""
@@ -212,28 +437,99 @@ class CalibrateCommand:
     dictionary: str = "DICT_6X6_250"
     """ArUco dictionary (default: DICT_6X6_250)"""
 
+    # ── fidex options (method=fidex/fidex_exo/fidex_wrist) ──────────────
+    scene_cam_name: str = "scene_camera"
+    """Scene-camera key in camera.json (fidex; ignored when auto_discover_scene_cams)"""
+
+    auto_discover_scene_cams: bool = True
+    """Calibrate every camera whose role=='scene' in camera.json (fidex_exo).
+    russet's rig tags BOTH the fixed scene cam and the ego cam as role=scene,
+    so this defaults on to calibrate both in one pass. Use
+    --no-auto-discover-scene-cams to calibrate only --scene-cam-name."""
+
+    resolution: Literal["HD720", "HD1080", "HD2K"] = "HD1080"
+    """ZED resolution for fidex board detection (default HD1080)"""
+
+    teleop: bool = True
+    """Enable leader-follower teleop during fidex calibration (use --no-teleop for visual-only)"""
+
+    vis_port: int = 9092
+    """Rerun visualization port (fidex)"""
+
+    margin: float = 0.7
+    """Unused: the arm spacing comes from the calibration. Kept so existing
+    command lines still parse (fidex only)."""
+
+    update_reference: bool = False
+    """Bless this calibration as the camera-placement REFERENCE (fidex only).
+    Use after deliberately moving a camera; otherwise recalibrations are
+    checked against the reference and large divergence asks for
+    `rd align`."""
+
+    update_wrists: bool = False
+    """Also re-solve the wrist hand-eyes (fidex only). Off by default: the
+    wrist mounts don't move, and the file's hand-eyes are kept. Use after
+    remounting a wrist camera; with several poses in the poses file they are
+    solved together."""
+
+    arms: Literal["bimanual", "single"] = "bimanual"
+    """Which follower arms are on the rig: both (bimanual) or left arm only
+    (single). fidex only; single skips the right follower, its wrist
+    hand-eye, and the right-in-left base transform."""
+
+    dump_dir: str = ""
+    """Save the raw capture (PNG frames per camera and wrist pose, plus
+    capture.json with intrinsics and joint states) to this directory before
+    solving, for offline diagnosis. fidex only; empty = don't save."""
+
 
 @dataclass
 class ConvertCommand:
-    """Convert raw camera recordings (SVO2/bag) to UnifiedDataset format"""
+    """Convert raw recordings to a LeRobot dataset (v3.0 by default, --format v2.1)"""
+
+    out: str
+    """Directory of the LeRobot dataset to write (new or empty)"""
+
+    format: Literal["v3", "v2.1"] = "v3"
+    """LeRobot codebase version: v3 (v3.0, the default) or v2.1 (openpi / pi0.5)"""
 
     data_dir: str = "data"
-    """Root data directory (default: ./data); reads from <data_dir>/raw/, writes to <data_dir>/processed/"""
+    """Root data directory (default: ./data); reads the recordings in <data_dir>/raw/<task>/"""
 
-    stereo_method: Literal["zed", "ffs", "tri_stereo"] = "zed"
-    """Depth estimation backend for ZED cameras: 'zed' uses the ZED SDK (NEURAL_LIGHT), 'ffs' uses Fast Foundation Stereo, 'tri_stereo' uses the TRI Stereo model"""
+    task: Optional[List[str]] = None
+    """Task(s) to convert, or 'all' (default: interactive selection)"""
 
-    ffs_scale: float = 1.0
-    """Input resize scale for FFS inference (e.g. 0.5 halves resolution for speed). Only used when stereo_method=ffs"""
+    episodes: Optional[List[str]] = None
+    """Only these recordings: folder names (0007), <task>/<folder> or episode ids"""
 
-    ffs_iters: int = 8
-    """FFS update iterations (default 8, range 4–32). Only used when stereo_method=ffs"""
+    cameras: Optional[List[str]] = None
+    """Cameras to include (default: every camera of the first recording)"""
 
-    tri_stereo_variant: Literal["c32", "c64"] = "c64"
-    """TRI Stereo model variant: 'c32' (faster) or 'c64' (higher quality). Only used when stereo_method=tri_stereo"""
+    stereo: bool = True
+    """ZED cameras: also write the rectified right eye as observation.images.<cam>_right_eye"""
 
-    reconvert: bool = False
-    """Re-convert all successful demonstrations even if already marked as converted (default: False)"""
+    include_failures: bool = False
+    """Also convert the recordings not labelled success (failures, pending, unlabelled)"""
+
+    robot_logs: bool = False
+    """Also write the ~100 Hz robot logs and the frames' capture times (raiden/)"""
+
+    jobs: int = 1
+    """Recordings converted in parallel (processes)"""
+
+
+@dataclass
+class UploadCommand:
+    """Upload local raw recordings to S3 (mirrors <data_dir>/raw/ layout)"""
+
+    data_dir: str = "data"
+    """Root data directory (default: ./data); uploads from <data_dir>/raw/<task>/"""
+
+    bucket: Optional[str] = None
+    """S3 bucket (default: RAIDEN_S3_BUCKET; accepts s3://bucket/prefix form)"""
+
+    prefix: Optional[str] = None
+    """S3 base prefix (default: RAIDEN_S3_BASE_PREFIX); recordings go to <base>/raw/<task>/"""
 
 
 @dataclass
@@ -250,95 +546,53 @@ class ReplayCommand:
     """Playback speed multiplier (default: 1.0 = real-time, 0.5 = half speed)"""
 
     stride: int = 1
-    """Subsample every N-th frame to match shardify stride (default: 1 = native rate, 3 = 10 Hz from 30 Hz recordings)"""
+    """Subsample every N-th frame (default: 1 = native rate, 3 = 10 Hz from 30 Hz frames)"""
 
     visualize: bool = False
-    """Stream commanded and actual EE trajectories to a Rerun web viewer"""
+    """Stream camera panels with the robot contour overlay (calibration
+    check, same as teleop) + joint plots. Add --3d for the 3D scene."""
 
-    source: Literal["raw", "processed"] = "raw"
-    """Data source: 'raw' loads joint commands directly from robot_data.npz (no IK); 'processed' loads EE poses from lowdim pkls and solves IK"""
+    full_3d: Annotated[bool, tyro.conf.arg(name="3d")] = False
+    """(--3d) With --visualize: also show the full 3D scene (robot mesh,
+    camera frustums, point clouds)"""
+
+    source: Literal["raw", "lerobot"] = "raw"
+    """Data source: 'raw' streams the joint commands of robot_data.npz (no IK); 'lerobot' an episode of a LeRobot dataset written by rd convert, its EE poses through IK"""
+
+    repo: Optional[str] = None
+    """With --source lerobot: the LeRobot dataset directory"""
+
+    episode: Optional[str] = None
+    """With --source lerobot: the episode_id or episode_index (default: interactive selection)"""
 
 
 @dataclass
 class VisualizeCommand:
-    """Visualize a converted UnifiedDataset recording using Rerun"""
+    """Visualize an episode of a LeRobot dataset written by rd convert, in Rerun"""
+
+    path: Optional[str] = None
+    """The LeRobot dataset directory (rd convert --out)"""
+
+    episode: Optional[str] = None
+    """The episode_id or episode_index to show (default: interactive selection)"""
+
+    save: Optional[str] = None
+    """Write a Rerun recording (.rrd) instead of opening a viewer"""
+
+    robot_model: bool = True
+    """Draw the 3D robot model from the recorded joints (--no-robot-model to skip)"""
+
+    right_eye: bool = False
+    """Also show the right eye of the ZED cameras"""
 
     stride: int = 1
     """Log every N-th frame (default: 1)"""
-
-    image_scale: float = 0.25
-    """Downsample factor for images and point clouds (default: 0.25)"""
 
     web: bool = False
     """Serve viewer over HTTP instead of spawning the native app (useful over SSH tunnel)"""
 
     web_port: int = 9090
     """HTTP port for the web viewer (default: 9090)"""
-
-
-@dataclass
-class ShardifyCommand:
-    """Export converted episodes to WebDataset sharded .tar format"""
-
-    data_dir: str = "data"
-    """Root data directory (default: ./data); reads from <data_dir>/processed/"""
-
-    output_dir: str = "data/shards"
-    """Local output directory for shards (default: data/shards)"""
-
-    task_name: Optional[str] = None
-    """Task name for S3 upload path (default: basename of data_dir)"""
-
-    s3_bucket: Optional[str] = None
-    """S3 bucket to upload shards to after writing (e.g. my-robot-data)"""
-
-    s3_prefix: str = "yam_datasets"
-    """S3 key prefix; shards go to s3://{bucket}/{prefix}/{task_name}/shards/ (default: yam_datasets)"""
-
-    past_lowdim_steps: int = 1
-    """Number of past timesteps in the lowdim window (default: 1)"""
-
-    future_lowdim_steps: int = 19
-    """Number of future timesteps in the lowdim window (default: 19)"""
-
-    max_padding_left: int = 3
-    """Max allowable left-side padding before a sample is filtered (default: 3)"""
-
-    max_padding_right: int = 15
-    """Max allowable right-side padding before a sample is filtered (default: 15)"""
-
-    samples_per_shard: int = 100
-    """Number of samples per .tar shard (default: 100)"""
-
-    jpeg_quality: int = 95
-    """JPEG quality for re-encoded images (default: 95)"""
-
-    resize_images: Optional[str] = "384x384"
-    """Resize images to HxW before storing, (default: '384x384')"""
-
-    filter_still_samples: bool = False
-    """Filter samples where neither arm moves (default: False)"""
-
-    still_threshold: float = 0.05
-    """Max EE movement in metres to consider a sample 'still' (default: 0.05)"""
-
-    fail_on_nan: bool = True
-    """Raise an error if NaN values are found in lowdim data (default: True)"""
-
-    stride: int = 3
-    """Lowdim/action window step spacing in raw frames (does not affect anchor density or image offsets). 3=10 Hz actions from 30 Hz (default: 3)"""
-
-    stats_stride: int = 10
-    """Only feed every N-th sample into the stats accumulators to save memory (default: 10)"""
-
-    max_episodes: int = -1
-    """Maximum number of episodes to process, -1 = all (default: -1)"""
-
-    num_workers: int = 1
-    """Number of worker processes (default: 1)"""
-
-    use_depth: bool = False
-    """Include depth images (.depth.png) in shards (default: False)"""
 
 
 @dataclass
@@ -351,8 +605,8 @@ class ServeCommand:
     port: int = 8765
     """WebSocket port to listen on"""
 
-    stereo_method: Literal["zed", "ffs", "tri_stereo"] = "zed"
-    """Depth backend: 'zed' (SDK NEURAL_LIGHT), 'ffs' (Fast Foundation Stereo), or 'tri_stereo' (TRI Stereo)"""
+    stereo_method: Literal["zed", "ffs", "tri_stereo", "tri_stereo_filtered"] = "zed"
+    """Depth backend: 'zed' (SDK NEURAL_LIGHT), 'ffs' (Fast Foundation Stereo), or 'tri_stereo' (TRI Stereo; 'tri_stereo_filtered' = its filtered disp_sparse output)"""
 
     ffs_scale: float = 1.0
     """Input resize scale for FFS inference (e.g. 0.5 halves resolution for speed)"""
@@ -369,6 +623,15 @@ class ServeCommand:
     action_type: Literal["joint", "ee_pose"] = "ee_pose"
     """Action space: 'joint' (14-D joint positions, left then right) or 'ee_pose' (20-D EE poses, IK solved on-the-fly)"""
 
+    control_hz: float = 10.0
+    """Action rate: each action is interpolated over one period (1/control_hz). Send actions at this rate."""
+
+    record_dir: str = ""
+    """Record the rollout into this directory in the rd record layout (cameras/<name>.svo2 + robot_data.npz), from the first reset until the server exits. Empty = no recording."""
+
+    record_compression: Literal["h264", "h265", "lossless"] = "h264"
+    """SVO2 codec for --record-dir (h264 uses the hardware encoder)"""
+
     no_depth: bool = False
     """Disable depth sensing on ZED cameras (faster, no NEURAL_LIGHT inference)"""
 
@@ -376,7 +639,12 @@ class ServeCommand:
     """Resize images to HxW before sending to the policy (default: '384x384'). Pass empty string to disable."""
 
     visualize: bool = False
-    """Stream camera images to a Rerun web viewer at 30 FPS (accessible via browser or SSH tunnel)"""
+    """Stream camera panels with the robot contour overlay (calibration
+    check, same as teleop) + joint plots. Add --3d for the 3D scene."""
+
+    full_3d: Annotated[bool, tyro.conf.arg(name="3d")] = False
+    """(--3d) With --visualize: also show the full 3D scene (robot mesh,
+    camera frustums, point clouds)"""
 
     camera_config_file: str = ""
     """Path to camera.json (default: ~/.config/raiden/camera.json)"""
@@ -393,6 +661,147 @@ def _load_spacemouse_config(path: str = SPACEMOUSE_CONFIG) -> dict:
         return {}
 
 
+def _resolve_spacemouse_paths(
+    flag_r: Optional[str], flag_l: Optional[str]
+) -> tuple[str, str]:
+    """Pick the (right, left) SpaceMouse hidraw paths, newest info first.
+
+    Precedence: explicit --spacemouse-path-* > live enumeration > spacemouse.json
+    > the hardcoded fallback.
+
+    Why live enumeration outranks the config file: /dev/hidrawN is assigned in
+    plug order, so the numbers shuffle after any re-plug or reboot.  A stale
+    literal (in a script, or in spacemouse.json) then points at a device that no
+    longer exists and the run dies at startup.
+
+    Enumeration cannot tell right from left (both report the same product
+    string), so we take them in enumeration order and print what we picked.  If
+    the arms respond swapped, pass the flags explicitly to override.
+    """
+    if flag_r and flag_l:
+        return flag_r, flag_l
+
+    detected: list = []
+    try:
+        from raiden.camera_utils import list_spacemice
+
+        # list_spacemice() derives its path by splitting easyhid's description
+        # on "|", which on this hardware yields e.g.
+        # 'HIDDevice:\n    /dev/hidraw1' -- multi-line, with the real path on the
+        # last line.  Extract the /dev/... token rather than trusting the field,
+        # or we would hand a malformed path to the device open.
+        import re as _re
+
+        for m in list_spacemice():
+            hit = _re.search(r"/dev/hidraw\d+", str(m.get("path", "")))
+            if not hit:
+                hit = _re.search(r"/dev/hidraw\d+", str(m.get("description", "")))
+            if hit and hit.group(0) not in detected:
+                detected.append(hit.group(0))
+    except Exception:
+        detected = []
+
+    cfg = _load_spacemouse_config()
+    path_r = flag_r
+    path_l = flag_l
+
+    if len(detected) >= 2:
+        # Keep a configured path only if it is still actually present.
+        cfg_r, cfg_l = cfg.get("path_r"), cfg.get("path_l")
+        if cfg_r in detected and cfg_l in detected and cfg_r != cfg_l:
+            auto_r, auto_l = cfg_r, cfg_l
+            src = "spacemouse.json (verified present)"
+        else:
+            auto_r, auto_l = detected[0], detected[1]
+            src = "live detection"
+        path_r = path_r or auto_r
+        path_l = path_l or auto_l
+        print(f"  SpaceMouse paths from {src}: R={path_r}  L={path_l}")
+        if len(detected) > 2:
+            print(f"    (note: {len(detected)} pucks detected: {detected})")
+        print("    (if the wrong arm responds, swap --spacemouse-path-r/-l)")
+    else:
+        path_r = path_r or cfg.get("path_r") or "/dev/hidraw7"
+        path_l = path_l or cfg.get("path_l") or "/dev/hidraw6"
+        if detected:
+            print(
+                f"  WARNING: only {len(detected)} SpaceMouse detected ({detected}); "
+                f"falling back to R={path_r} L={path_l}"
+            )
+        else:
+            print(
+                f"  WARNING: no SpaceMouse detected; falling back to R={path_r} L={path_l}"
+            )
+        print(
+            "    (check `rd list_devices` — a missing puck aborts intervention at startup)"
+        )
+    return path_r, path_l
+
+
+def _pick_episode(repo: str, prompt: str) -> str:
+    """fzf over a LeRobot dataset's episodes; returns the episode_index."""
+    from raiden.dataset.reader import Repo
+    from raiden.utils import fzf_select
+
+    r = Repo(repo)
+    labels = {
+        f"{row['episode_index']:5d}  {row.get('episode_id', '')}  ({row['length']} frames)": str(
+            row["episode_index"]
+        )
+        for row in r.rows
+    }
+    if len(labels) == 1:
+        return next(iter(labels.values()))
+    return labels[fzf_select(list(labels), prompt=prompt)[0]]
+
+
+def _convert(command: "ConvertCommand") -> None:
+    from pathlib import Path
+
+    from raiden.dataset.check import format_report
+    from raiden.dataset.convert import ConvertOptions, convert, find_recordings
+
+    if command.task and [t.lower() for t in command.task] == ["all"]:
+        tasks = None
+    elif command.task:
+        tasks = command.task
+    else:
+        tasks = [Path(t).name for t in select_raw_tasks(command.data_dir)]
+    recordings = find_recordings(command.data_dir, tasks, command.episodes)
+    opts = ConvertOptions(
+        format=command.format,
+        cameras=command.cameras,
+        stereo=command.stereo,
+        include_failures=command.include_failures,
+        robot_logs=command.robot_logs,
+        jobs=command.jobs,
+    )
+    res = convert(recordings, command.out, opts)
+    print(
+        f"\n{res.info['codebase_version']}: {res.info['total_episodes']} episode(s), "
+        f"{res.info['total_frames']} frames -> {res.out}"
+    )
+    if res.failed:
+        print(f"{len(res.failed)} recording(s) failed:")
+        for eid, err in res.failed.items():
+            print(f"  {eid}: {err}")
+    if res.report is not None:
+        print(format_report(res.report))
+    if not res.ok:
+        sys.exit(1)
+
+
+def _internal_cli():
+    """:mod:`raiden.internal.cli` when ``raiden/internal/`` exists (never in the public release)."""
+    try:
+        from raiden.internal import cli as internal
+    except ModuleNotFoundError as exc:
+        if exc.name != "raiden.internal":
+            raise
+        return None
+    return internal
+
+
 def _print_help() -> None:
     print("Raiden - Toolkit for policy learning with YAM bimanual robot arms")
     print()
@@ -402,18 +811,30 @@ def _print_help() -> None:
     print("  teleop                      Start bimanual teleoperation")
     print("  record                      Record teleoperation demonstrations")
     print(
-        "  convert                     Convert SVO2/bag recordings to UnifiedDataset format"
+        "  convert                     Convert recordings to a LeRobot dataset (v3.0, --format v2.1)"
     )
+    print("  upload                      Upload local raw recordings to S3")
     print("  replay                      Replay recorded follower arm motion")
-    print("  visualize                   Visualize a converted recording with Rerun")
+    print(
+        "  visualize                   Visualize an episode of a LeRobot dataset with Rerun"
+    )
     print("  record_calibration_poses    Record robot poses for camera calibration")
-    print("  calibrate                   Run camera calibration using recorded poses")
+    print(
+        "  calibrate                   Run camera calibration (--method=handeye|fidex)"
+    )
+    print(
+        "  calibrate_gello             Calibrate a passive GELLO leader and save its config"
+    )
+    print(
+        "  align                       Align the station (arm spacing, cameras) to the reference"
+    )
     print(
         "  list_devices                List all connected cameras, arms, and SpaceMouse devices"
     )
     print(
-        "  shardify                    Export converted episodes to WebDataset shards"
+        "  list_tactile                List connected tactile devices (for tactile.json)"
     )
+    print("  identify_tactile            Name each tactile board by pressing its pad")
     print("  console                     Open the interactive metadata console (TUI)")
     print("  reset_can                   Reset CAN interfaces (bring down then up)")
     print(
@@ -425,6 +846,12 @@ def _print_help() -> None:
     print(
         "  make_tri_stereo_engine      Compile TRI Stereo TensorRT engine from ONNX model"
     )
+    internal = _internal_cli()
+    if internal is not None:
+        print()
+        print("Internal (raiden/internal, not in the public release):")
+        for line in internal.help_lines():
+            print(line)
     print()
     print("Run 'rd <command> --help' for more information on a command.")
 
@@ -454,7 +881,15 @@ def main():
                 vel_scale=command.vel_scale,
                 rot_scale=command.rot_scale,
                 invert_rotation=command.invert_rotation,
+                vr_source=command.vr_source,
+                vr_scale=command.vr_scale,
                 arms=command.arms,
+                visualize=command.visualize,
+                viz_port=command.viz_port,
+                calibration_file=command.calibration_file or None,
+                full_3d=command.full_3d,
+                camera_config_file=CAMERA_CONFIG,
+                viz_width=command.viz_width,
             )  # teleop builds its own interface internally via build_interface()
 
         elif subcommand == "record":
@@ -468,9 +903,17 @@ def main():
                     spacemouse_path_l=sm.get("path_l", "/dev/hidraw6"),
                 ),
             )
+            from raiden._config import S3_BASE_PREFIX, S3_BUCKET
+            from raiden.s3_sync import _parse_bucket_arg
+
+            # Fall back to RAIDEN_S3_BUCKET/RAIDEN_S3_BASE_PREFIX when --s3-bucket
+            # is omitted, so stations can set the bucket once via the env var.
+            s3_bucket, s3_prefix = _parse_bucket_arg(
+                command.s3_bucket, command.s3_prefix, S3_BUCKET, S3_BASE_PREFIX
+            )
             run_recording(
-                s3_bucket=command.s3_bucket,
-                s3_prefix=command.s3_prefix,
+                s3_bucket=s3_bucket,
+                s3_prefix=s3_prefix,
                 interface=build_interface(
                     command.control,
                     spacemouse_path_r=command.spacemouse_path_r,
@@ -478,9 +921,20 @@ def main():
                     vel_scale=command.vel_scale,
                     rot_scale=command.rot_scale,
                     invert_rotation=command.invert_rotation,
+                    vr_source=command.vr_source,
+                    vr_scale=command.vr_scale,
+                    arms=command.arms,
                 ),
                 arms=command.arms,
                 data_dir=command.data_dir,
+                task=command.task,
+                teacher=command.teacher,
+                autocal=command.autocal,
+                visualize=command.visualize,
+                full_3d=command.full_3d,
+                viz_width=command.viz_width,
+                use_tactile=not command.no_tactile,
+                tactile_preview=command.tactile_preview,
             )
 
         elif subcommand == "replay":
@@ -488,12 +942,31 @@ def main():
             command = tyro.cli(
                 ReplayCommand, description="Replay recorded follower arm motion"
             )
+            if command.source == "lerobot":
+                from raiden.robot.replay import run_lerobot_replay
+
+                repo = command.repo or command.recording_dir
+                if not repo:
+                    print(
+                        "rd replay --source lerobot --repo <dataset> [--episode <id>]"
+                    )
+                    sys.exit(1)
+                run_lerobot_replay(
+                    repo,
+                    command.episode
+                    if command.episode is not None
+                    else _pick_episode(repo, "Replay episode> "),
+                    arms=command.arms,
+                    speed=command.speed,
+                    stride=command.stride,
+                    visualize=command.visualize,
+                    full_3d=command.full_3d,
+                )
+                return
             if command.recording_dir is not None:
                 from pathlib import Path
 
                 recording_dir = Path(command.recording_dir)
-            elif command.source == "processed":
-                recording_dir = select_processed_recording()
             else:
                 recording_dir = select_recording()
             run_replay(
@@ -502,6 +975,7 @@ def main():
                 speed=command.speed,
                 stride=command.stride,
                 visualize=command.visualize,
+                full_3d=command.full_3d,
             )
 
         elif subcommand == "list_devices":
@@ -514,6 +988,46 @@ def main():
 
             list_devices()
 
+        elif subcommand == "list_tactile":
+            sys.argv.pop(1)
+            tyro.cli(
+                ListTactileCommand,
+                description="List connected tactile devices (for tactile.json)",
+            )
+            from raiden.tactile.base import TactileError
+            from raiden.tactile.config import (
+                DEFAULT_TYPE,
+                load_tactile_config,
+                sensor_type,
+            )
+
+            try:
+                cfg = load_tactile_config()
+                kind = cfg["type"] if cfg else DEFAULT_TYPE
+                sys.exit(sensor_type(kind).list_devices())
+            except TactileError as exc:
+                sys.exit(f"rd: {exc}")
+
+        elif subcommand == "identify_tactile":
+            sys.argv.pop(1)
+            command = tyro.cli(
+                IdentifyTactileCommand,
+                description="Name each tactile device by pressing its pad, and save the names",
+            )
+            from raiden.tactile.base import TactileError
+            from raiden.tactile.identify import identify_tactile
+
+            try:
+                identify_tactile(
+                    command.names,
+                    command.config_file,
+                    min_counts=command.min_counts,
+                    min_taxels=command.min_taxels,
+                    viewer=not command.no_viewer,
+                )
+            except TactileError as exc:
+                sys.exit(f"rd: {exc}")
+
         elif subcommand == "record_calibration_poses":
             sys.argv.pop(1)
             command = tyro.cli(
@@ -521,6 +1035,17 @@ def main():
                 description="Record robot poses for camera calibration",
             )
             sm = _load_spacemouse_config()
+            _poses_out = command.output_file or rig_file_for_write(
+                FIDEX_CALIBRATION_POSES
+                if command.target == "fidex"
+                else HANDEYE_CALIBRATION_POSES
+            )
+            # fidex wrist cal replays a single per-arm pose; handeye wants ≥5.
+            _min_poses = command.min_poses or (1 if command.target == "fidex" else 5)
+            print(
+                f"Recording {command.target} calibration poses "
+                f"(min {_min_poses}) -> {_poses_out}"
+            )
             run_calibration_pose_recording(
                 interface=build_interface(
                     command.control,
@@ -530,124 +1055,260 @@ def main():
                     rot_scale=command.rot_scale,
                     invert_rotation=command.invert_rotation,
                 ),
-                min_poses=command.min_poses,
-                output_file=command.output_file,
+                min_poses=_min_poses,
+                output_file=_poses_out,
                 camera_config_file=CAMERA_CONFIG,
+            )
+
+        elif subcommand == "align":
+            sys.argv.pop(1)
+            command = tyro.cli(
+                AlignCommand,
+                description="Align the station (arm spacing, scene/ego cameras) to "
+                "the reference configuration",
+            )
+            from pathlib import Path as _Path
+
+            from raiden.calibration.fidex import run_align
+
+            _align_ref = command.calibration_file
+            if command.pick:
+                if _align_ref:
+                    print("Error: --pick and --calibration-file are mutually exclusive")
+                    sys.exit(1)
+                from raiden.utils import fzf_select
+
+                _raw = _Path(command.data_dir) / "raw"
+                _tasks = (
+                    sorted(
+                        d.name
+                        for d in _raw.iterdir()
+                        if d.is_dir()
+                        and any(
+                            (ep / "calibration_results.json").exists()
+                            for ep in d.iterdir()
+                            if ep.is_dir()
+                        )
+                    )
+                    if _raw.is_dir()
+                    else []
+                )
+                if not _tasks:
+                    print(f"Error: no tasks with calibration snapshots in {_raw}")
+                    sys.exit(1)
+                _task = fzf_select(_tasks, prompt="Align against task> ")[0]
+                _eps = sorted(
+                    (
+                        ep.name
+                        for ep in (_raw / _task).iterdir()
+                        if ep.is_dir() and (ep / "calibration_results.json").exists()
+                    ),
+                    reverse=True,
+                )
+                _episode = fzf_select(_eps, prompt="Episode (newest first)> ")[0]
+                _align_ref = str(_raw / _task / _episode / "calibration_results.json")
+            elif not _align_ref:
+                _ref = rig_file(CALIBRATION_REFERENCE)
+                _align_ref = _ref if _Path(_ref).exists() else CALIBRATION_FILE
+            print(f"Aligning against: {_align_ref}")
+            run_align(
+                camera_config_file=command.camera_config_file,
+                calibration_file=_align_ref,
+                vis_port=command.viz_port,
+                green_mm=command.green_mm,
+                green_deg=command.green_deg,
+                zoom=not command.no_zoom,
+                arms=command.arms,
+                arms_mm=command.arms_mm,
+                arms_fwd_mm=command.arms_fwd_mm,
+            )
+
+        elif subcommand == "calibrate_gello":
+            sys.argv.pop(1)
+            command = tyro.cli(
+                CalibrateGelloCommand,
+                description="Calibrate a passive GELLO leader and save its config",
+            )
+            import questionary  # noqa: PLC0415
+
+            from raiden.control.gello.calibrate import (  # noqa: PLC0415
+                calibrate_gello,
+                pick_nickname,
+            )
+
+            nickname = command.nickname
+            if nickname is None:
+                # Suggest a starter-Pokémon nickname; the operator confirms or
+                # re-rolls it (varied by attempt count, no RNG needed).
+                attempt = 0
+                while True:
+                    suggestion = pick_nickname(attempt)
+                    answer = questionary.text(
+                        "GELLO nickname:", default=suggestion
+                    ).ask()
+                    if answer is None:  # Ctrl-C
+                        print("Aborted.")
+                        sys.exit(1)
+                    answer = answer.strip()
+                    if answer:
+                        nickname = answer
+                        break
+                    attempt += 1
+
+            print(
+                "\nROM-sweep calibration: you'll capture a home reading, sweep each "
+                "joint through\nits full range, then set the gripper open/close. "
+                "Follow the prompts.\n"
+            )
+            calibrate_gello(
+                port=command.port,
+                nickname=nickname,
+                baudrate=command.baudrate,
+                start_joints=command.start_joints,
+                joint_signs=command.joint_signs,
+                side=command.side,
             )
 
         elif subcommand == "calibrate":
             sys.argv.pop(1)
             command = tyro.cli(
                 CalibrateCommand,
-                description="Run camera calibration using recorded poses",
+                description="Run camera calibration (--method=handeye|fidex)",
             )
-            from raiden.calibration.recorder import ChArUcoBoardConfig
-            from raiden.camera_config import CameraConfig
 
-            _cfg = CameraConfig(command.camera_config_file)
-            charuco_config = ChArUcoBoardConfig(
-                squares_x=command.squares_x,
-                squares_y=command.squares_y,
-                square_length=command.square_length,
-                marker_length=command.marker_length,
-                dictionary=command.dictionary,
-            )
-            runner = CalibrationRunner(
-                camera_config_file=command.camera_config_file,
-                poses_file=command.poses_file,
-                output_file=command.output_file,
-                charuco_config=charuco_config,
-            )
-            runner.run_calibration(
-                left_wrist_camera_id=_cfg.get_camera_by_role("left_wrist"),
-                right_wrist_camera_id=_cfg.get_camera_by_role("right_wrist"),
-                scene_camera_ids=_cfg.get_cameras_by_role("scene") or None,
-            )
+            if command.method == "handeye":
+                from raiden.calibration.recorder import ChArUcoBoardConfig
+                from raiden.camera_config import CameraConfig
+
+                _cfg = CameraConfig(command.camera_config_file)
+                charuco_config = ChArUcoBoardConfig(
+                    squares_x=command.squares_x,
+                    squares_y=command.squares_y,
+                    square_length=command.square_length,
+                    marker_length=command.marker_length,
+                    dictionary=command.dictionary,
+                )
+                runner = CalibrationRunner(
+                    camera_config_file=command.camera_config_file,
+                    poses_file=(
+                        command.poses_file or rig_file(HANDEYE_CALIBRATION_POSES)
+                    ),
+                    output_file=command.output_file,
+                    charuco_config=charuco_config,
+                )
+                runner.run_calibration(
+                    left_wrist_camera_id=_cfg.get_camera_by_role("left_wrist"),
+                    right_wrist_camera_id=_cfg.get_camera_by_role("right_wrist"),
+                    scene_camera_ids=_cfg.get_cameras_by_role("scene") or None,
+                )
+            else:
+                # Fidex fiducial-board flow — NON-INTERACTIVE, all cameras in
+                # one pass: move -> grab raw frames -> home + release motors ->
+                # solve offline. No live viz, no teleop; nothing GIL-heavy runs
+                # while a motor chain is live (the property the never-faulting
+                # ChArUco runner has). scene/ego solved from a home burst, both
+                # wrist hand-eyes from the recorded fold pose.
+                from pathlib import Path as _Path
+
+                from raiden.calibration.fidex import run_fidex_capture_replay
+
+                _wrist_poses = command.poses_file or rig_file(FIDEX_CALIBRATION_POSES)
+                # Single file: scene/ego extrinsics AND both wrist hand-eyes
+                # all land in --output-file (default calibration_results.json).
+                run_fidex_capture_replay(
+                    scene_cam_name=command.scene_cam_name,
+                    ego_cam_name="ego_camera",
+                    right_wrist_cam_name="right_wrist_camera",
+                    left_wrist_cam_name="left_wrist_camera",
+                    camera_config_file=command.camera_config_file,
+                    scene_calibration_out=command.output_file,
+                    wrist_poses_file=_wrist_poses,
+                    resolution=command.resolution,
+                    margin=command.margin,
+                    update_reference=command.update_reference,
+                    update_wrists=command.update_wrists,
+                    arms=command.arms,
+                    dump_dir=command.dump_dir,
+                )
+                # Live verification: `rd teleop --visualize` (contour overlay).
 
         elif subcommand == "convert":
+            sys.argv.pop(1)
+            command = tyro.cli(
+                ConvertCommand,
+                description="Convert raw recordings (<data_dir>/raw/<task>/<recording>/) to a "
+                "LeRobot dataset: v3.0 by default, --format v2.1 for openpi / pi0.5",
+            )
+            _convert(command)
+
+        elif subcommand == "upload":
             sys.argv.pop(1)
             from pathlib import Path as _Path
 
             command = tyro.cli(
-                ConvertCommand,
-                description="Convert raw camera recordings (SVO2/bag) to PNG frames and depth maps",
+                UploadCommand,
+                description="Upload local raw recordings to S3",
             )
-            for task_dir in select_tasks(command.data_dir):
-                convert_task(
-                    task_dir,
-                    stereo_method=command.stereo_method,
-                    ffs_scale=command.ffs_scale,
-                    ffs_iters=command.ffs_iters,
-                    reconvert=command.reconvert,
-                    processed_base=str(_Path(command.data_dir) / "processed"),
-                    tri_stereo_variant=command.tri_stereo_variant,
+            from raiden._config import S3_BASE_PREFIX, S3_BUCKET, S3_RAW_STAGE
+            from raiden.s3_sync import _parse_bucket_arg, upload_local_recordings
+
+            bucket, base = _parse_bucket_arg(
+                command.bucket, command.prefix, S3_BUCKET, S3_BASE_PREFIX
+            )
+            if not bucket:
+                print(
+                    "No S3 bucket. Pass --bucket or set RAIDEN_S3_BUCKET "
+                    "(e.g. s3://my-bucket/yam_datasets)."
                 )
+                sys.exit(1)
+
+            from raiden.db.database import get_db as _get_db
+
+            try:
+                _db = _get_db()
+            except Exception:
+                _db = None
+
+            recordings = []
+            for task_dir in select_raw_tasks(
+                command.data_dir, prompt="Upload task(s)> "
+            ):
+                tp = _Path(task_dir)
+                recordings += sorted(
+                    s for s in tp.iterdir() if s.is_dir() and (s / "cameras").exists()
+                )
+            raw_base = f"{base.rstrip('/')}/{S3_RAW_STAGE}"
+            print(
+                f"Uploading {len(recordings)} recording(s) → s3://{bucket}/{raw_base}"
+            )
+            results = upload_local_recordings(recordings, bucket, base, db=_db)
+            for rec, s3_path, up, sk in results:
+                print(f"  {rec.parent.name}/{rec.name}: {up} uploaded, {sk} skipped")
+            print(f"\n✓ Done → s3://{bucket}/{raw_base}")
 
         elif subcommand == "visualize":
             sys.argv.pop(1)
             command = tyro.cli(
                 VisualizeCommand,
-                description="Visualize a converted UnifiedDataset recording using Rerun",
+                description="Visualize an episode of a LeRobot dataset written by rd convert",
             )
-            recording_dir, episode = select_task_and_episode()
-            visualize_recording(
-                recording_dir=recording_dir,
-                episode=episode,
-                stride=command.stride,
-                image_scale=command.image_scale,
+            if command.path is None:
+                print("rd visualize --path <dataset> [--episode <episode_id | index>]")
+                sys.exit(1)
+            from raiden.dataset.viz import visualize_episode
+
+            visualize_episode(
+                command.path,
+                episode=command.episode
+                if command.episode is not None
+                else _pick_episode(command.path, "Visualize episode> "),
+                save=command.save,
                 web=command.web,
                 web_port=command.web_port,
+                stride=command.stride,
+                robot_model=command.robot_model,
+                right_eye=command.right_eye,
             )
-
-        elif subcommand == "shardify":
-            sys.argv.pop(1)
-            command = tyro.cli(
-                ShardifyCommand,
-                description="Export converted episodes to WebDataset sharded .tar format",
-            )
-            from pathlib import Path as _Path
-
-            selected_tasks = select_processed_task(command.data_dir)
-
-            resize: tuple | None = None
-            if command.resize_images:
-                h, w = command.resize_images.split("x")
-                resize = (int(h), int(w))
-
-            for task_dir, episode_dirs in selected_tasks:
-                print(f"Found {len(episode_dirs)} episodes in {task_dir}")
-
-                task_name = command.task_name or task_dir.name
-                s3_full_prefix = (
-                    f"{command.s3_prefix}/{task_name}/shards"
-                    if command.s3_bucket
-                    else None
-                )
-
-                cfg = ShardifyConfig(
-                    output_dir=_Path(command.output_dir) / task_name,
-                    past_lowdim_steps=command.past_lowdim_steps,
-                    future_lowdim_steps=command.future_lowdim_steps,
-                    max_padding_left=command.max_padding_left,
-                    max_padding_right=command.max_padding_right,
-                    samples_per_shard=command.samples_per_shard,
-                    jpeg_quality=command.jpeg_quality,
-                    resize_images_size=resize,
-                    filter_still_samples=command.filter_still_samples,
-                    still_threshold=command.still_threshold,
-                    fail_on_nan=command.fail_on_nan,
-                    stride=command.stride,
-                    max_episodes_to_process=command.max_episodes,
-                    num_workers=command.num_workers,
-                    stats_stride=command.stats_stride,
-                    use_depth=command.use_depth,
-                )
-                run_shardify(
-                    episode_dirs,
-                    cfg,
-                    s3_bucket=command.s3_bucket,
-                    s3_prefix=s3_full_prefix,
-                )
 
         elif subcommand == "console":
             sys.argv.pop(1)
@@ -670,11 +1331,13 @@ def main():
                     "  Left pedal / leader button          Start or stop recording\n"
                     "  Middle pedal / top leader button    Mark as Success\n"
                     "  Right pedal / bottom leader button  Mark as Failure\n\n"
-                    "Key bindings inside the console:\n"
-                    "  r  Refresh all panes\n"
-                    "  s  Settings (DB path and record counts)\n"
-                    "  ?  Help screen\n"
-                    "  q  Quit"
+                    "Key bindings inside the console (? lists them all):\n"
+                    "  1-4    Dashboard / Demonstrations / Teachers / Tasks\n"
+                    "  y / n  Mark success / failure (Demonstrations tab)\n"
+                    "  space  Select rows;  d delete;  [ / ] page\n"
+                    "  S      Sync from S3;  s settings;  t light / dark;  q quit\n\n"
+                    "Theme: RAIDEN_CONSOLE_THEME=light|dark (default: the terminal's\n"
+                    "background when COLORFGBG says, else dark)."
                 ),
             )
             from raiden.tui.app import RaidenConsole
@@ -735,6 +1398,10 @@ def main():
                 no_depth=command.no_depth,
                 resize_images_size=resize,
                 visualize=command.visualize,
+                full_3d=command.full_3d,
+                control_hz=command.control_hz,
+                record_dir=command.record_dir,
+                record_compression=command.record_compression,
             )
 
         elif subcommand == "make_ffs_onnx":
@@ -969,8 +1636,14 @@ def main():
             print(f"\nSaved engine to {engine_path}")
 
         else:
+            internal = _internal_cli()
+            if internal is not None and subcommand in internal.COMMANDS:
+                sys.argv.pop(1)
+                internal.run(subcommand)
+                return
             _print_help()
-            sys.exit(1)
+            # Asking for help is not a usage error; an unknown command is.
+            sys.exit(0 if subcommand in ("-h", "--help", "help") else 1)
     else:
         _print_help()
         sys.exit(0)

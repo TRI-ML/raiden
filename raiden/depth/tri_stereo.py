@@ -4,6 +4,13 @@ Wraps TRI's learned stereo depth model as an alternative stereo depth
 backend for ZED cameras in ``rd convert``.
 
 Two variants are supported: ``c32`` (lighter) and ``c64`` (higher quality).
+
+The network returns a dense ``disparity`` and a filtered ``disp_sparse`` (the
+dense map with its unreliable pixels removed), plus a low-resolution
+confidence. ``stereo_method="tri_stereo"`` converts the dense map;
+``"tri_stereo_filtered"`` converts ``disp_sparse`` instead (``filtered=True``
+on either predictor), so the depth keeps only the pixels the network trusts
+and is 0 elsewhere.
 Two inference backends are supported in order of preference:
 
 1. **TensorRT** — fastest; requires a pre-compiled ``.engine`` file.
@@ -13,9 +20,12 @@ Model files
 -----------
 Model files are searched in order:
 
-1. ``~/.config/raiden/weights/tri_stereo/`` — user config (subdirectory)
-2. ``~/.config/raiden/weights/`` — user config (flat layout)
-3. ``<repo>/weights/tri_stereo/`` — tracked via git-lfs (canonical)
+1. ``$RAIDEN_TRI_STEREO_DIR`` — if set
+2. ``~/.config/raiden/weights/tri_stereo/`` — user config (subdirectory)
+3. ``~/.config/raiden/weights/`` — user config (flat layout)
+4. ``<repo>/weights/tri_stereo/`` — tracked via git-lfs (canonical; only in a clone)
+
+A Git LFS pointer (a clone without ``git lfs pull``) counts as missing.
 
 =============  ===========================
 Backend        Filename
@@ -27,6 +37,7 @@ TensorRT c64   ``stereo_c64.engine``
 =============  ===========================
 """
 
+import os
 import time
 from pathlib import Path
 from typing import Optional
@@ -36,10 +47,36 @@ import numpy as np
 
 # Search order for model files.
 _SEARCH_DIRS = [
+    *(
+        [Path(os.environ["RAIDEN_TRI_STEREO_DIR"])]
+        if os.environ.get("RAIDEN_TRI_STEREO_DIR")
+        else []
+    ),
     Path.home() / ".config" / "raiden" / "weights" / "tri_stereo",
     Path.home() / ".config" / "raiden" / "weights",
     Path(__file__).parent.parent.parent / "weights" / "tri_stereo",
 ]
+
+
+def _is_lfs_pointer(p: Path) -> bool:
+    """A Git LFS pointer file (a clone without ``git lfs pull``), not the model."""
+    try:
+        with open(p, "rb") as f:
+            return f.read(40).startswith(b"version https://git-lfs")
+    except OSError:
+        return False
+
+
+def missing_weights_message(variant: str) -> str:
+    """What to do when no usable TRI Stereo model is found, for a clone or an install."""
+    dirs = ", ".join(str(d) for d in _SEARCH_DIRS)
+    return (
+        f"No TRI Stereo model for variant '{variant}' (searched {dirs}). In a clone of "
+        "Raiden: git lfs pull. Otherwise copy stereo_{v}.onnx and stereo_{v}.onnx.data from "
+        "the repository's weights/tri_stereo/ (Git LFS) into ~/.config/raiden/weights/"
+        "tri_stereo/ (or set RAIDEN_TRI_STEREO_DIR), and install the runtime: "
+        'uv pip install "raiden[tri-stereo]".'
+    ).replace("{v}", variant)
 
 
 def _resolve_checkpoint(variant: str, ext: str) -> Path:
@@ -59,7 +96,7 @@ def _resolve_checkpoint(variant: str, ext: str) -> Path:
     filename = f"stereo_{variant}.{ext}"
     for d in _SEARCH_DIRS:
         p = d / filename
-        if p.exists():
+        if p.exists() and not _is_lfs_pointer(p):
             return p
     return _SEARCH_DIRS[0] / filename
 
@@ -85,6 +122,52 @@ def _disp_to_depth(
     return depth
 
 
+def is_filtered(stereo_method: str) -> bool:
+    """True for ``tri_stereo_filtered``: depth from the network's ``disp_sparse`` output."""
+    return stereo_method == "tri_stereo_filtered"
+
+
+def _upsample(
+    depth_model: np.ndarray, size: tuple, filtered: bool = False
+) -> np.ndarray:
+    """Resize a model-resolution depth map to the image's (W, H), with nearest neighbour.
+
+    Depth is never interpolated: bilinear (or Lanczos) would blend depths
+    across object edges, and the filtered map's holes (0 = invalid) with their
+    neighbours, into values that exist nowhere. ``filtered`` is kept for the
+    callers; both maps resize the same way.
+    """
+    if depth_model.shape[::-1] == tuple(size):
+        return depth_model
+    return cv2.resize(depth_model, size, interpolation=cv2.INTER_NEAREST)
+
+
+def correct_depth(
+    depth: np.ndarray,
+    fx: float,
+    baseline: float,
+    disparity_offset_px: float,
+) -> np.ndarray:
+    """Remove a camera's constant stereo disparity offset from an existing depth map.
+
+    The ZED rectified pairs on the YAM stations carry a constant disparity
+    offset: against the base boards' PnP planes, TRI Stereo c64 (and
+    FoundationStereo alike) read -1.2..-1.4 px on the ego cameras (6-7 mm short
+    at 0.58 m), about -2 px on the scene cameras (21 mm at 0.83 m) and
+    -2.3..-2.75 px on most wrist cameras (2026-11-08). Depth is fx*B/disparity,
+    so the correction is exact: ``fx`` and ``disparity_offset_px`` must refer to
+    the depth map's own resolution (offsets measured at 1280 px scale by
+    width/1280). Also used to fix depth already stored in datasets.
+    """
+    fxB = float(fx) * float(baseline)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        disp = np.where(depth > 0, fxB / depth, 0.0)
+        out = np.where(
+            disp > 0, fxB / np.maximum(disp + disparity_offset_px, 1e-6), 0.0
+        )
+    return out.astype(np.float32)
+
+
 # ---------------------------------------------------------------------------
 # ONNX Runtime backend
 # ---------------------------------------------------------------------------
@@ -105,6 +188,9 @@ class TRIStereoOnnxDepthPredictor:
         ``~/.config/raiden/weights/tri_stereo/stereo_{variant}.onnx``.
     use_cuda : bool
         Use CUDA execution provider when available (default True).
+    filtered : bool
+        Convert the network's ``disp_sparse`` output instead of the dense
+        ``disparity`` (``stereo_method="tri_stereo_filtered"``).
     """
 
     def __init__(
@@ -112,8 +198,10 @@ class TRIStereoOnnxDepthPredictor:
         variant: str = "c64",
         onnx_path: Optional[str] = None,
         use_cuda: bool = True,
+        filtered: bool = False,
     ) -> None:
         self._variant = variant
+        self._filtered = filtered
         self._onnx_path = (
             Path(onnx_path) if onnx_path else _resolve_checkpoint(variant, "onnx")
         )
@@ -128,7 +216,7 @@ class TRIStereoOnnxDepthPredictor:
     def model_available(variant: str = "c64", onnx_path: Optional[str] = None) -> bool:
         """Return True if the ONNX model file exists."""
         p = Path(onnx_path) if onnx_path else _resolve_checkpoint(variant, "onnx")
-        return p.exists()
+        return p.exists() and not _is_lfs_pointer(p)
 
     def _ensure_loaded(self) -> None:
         if self._session is not None:
@@ -142,13 +230,11 @@ class TRIStereoOnnxDepthPredictor:
             import onnxruntime as ort  # noqa: PLC0415
         except ImportError as exc:
             raise RuntimeError(
-                "onnxruntime is not installed.  Run: pip install onnxruntime-gpu"
+                'onnxruntime is not installed. Run: uv pip install "raiden[tri-stereo]"'
             ) from exc
 
-        if not self._onnx_path.exists():
-            raise RuntimeError(
-                f"TRI Stereo ONNX model not found: {self._onnx_path}. Run: git lfs pull"
-            )
+        if not self._onnx_path.exists() or _is_lfs_pointer(self._onnx_path):
+            raise RuntimeError(missing_weights_message(self._variant))
 
         providers = (
             ["CUDAExecutionProvider", "CPUExecutionProvider"]
@@ -166,7 +252,8 @@ class TRIStereoOnnxDepthPredictor:
         active_provider = session.get_providers()[0]
         print(
             f"[TRIStereo-{self._variant.upper()}] Loaded ONNX model: {self._onnx_path.name}"
-            f" (input: {self._model_h}x{self._model_w}, provider: {active_provider})"
+            f" (input: {self._model_h}x{self._model_w}, provider: {active_provider},"
+            f" output: {'disp_sparse' if self._filtered else 'disparity'})"
         )
 
     def predict(
@@ -175,8 +262,13 @@ class TRIStereoOnnxDepthPredictor:
         right_bgr: np.ndarray,
         fx: float,
         baseline: float,
+        disparity_offset_px: float = 0.0,
     ) -> np.ndarray:
         """Run TRI Stereo ONNX inference and return a depth map in meters.
+
+        ``disparity_offset_px`` (at the original resolution) is the camera's
+        measured stereo disparity offset (see ``correct_depth``), added to the
+        network's disparity before conversion; 0 keeps the old behaviour.
 
         Parameters
         ----------
@@ -205,23 +297,26 @@ class TRIStereoOnnxDepthPredictor:
         right_np = prepare(right_bgr)
 
         t0 = time.perf_counter()
-        disparity, _disp_sparse, _confidence = self._session.run(
+        disparity, disp_sparse, _confidence = self._session.run(
             None, {"left_image": left_np, "right_image": right_np}
         )
         t1 = time.perf_counter()
 
-        # disparity shape: (1, 1, mH, mW)
-        disp_np = disparity.reshape(mH, mW).clip(0, None)
+        # disparity / disp_sparse shape: (1, 1, mH, mW); disp_sparse is 0 where filtered out
+        disp_np = (
+            (disp_sparse if self._filtered else disparity).reshape(mH, mW).clip(0, None)
+        )
+        if disparity_offset_px:
+            disp_np = np.where(
+                disp_np > 1e-3, disp_np + disparity_offset_px * (mW / W), 0.0
+            )
 
         # Focal length at model resolution.
         fx_scaled = fx * (mW / W)
         depth_model = _disp_to_depth(disp_np, fx_scaled, baseline)
 
         # Upsample to original resolution.
-        if (mH, mW) != (H, W):
-            depth = cv2.resize(depth_model, (W, H), interpolation=cv2.INTER_LINEAR)
-        else:
-            depth = depth_model
+        depth = _upsample(depth_model, (W, H), self._filtered)
 
         self._t_inference += t1 - t0
         self._n_calls += 1
@@ -252,14 +347,19 @@ class TRIStereoTrtDepthPredictor:
     engine_path : str or None
         Path to the ``.engine`` file.  Defaults to
         ``~/.config/raiden/weights/tri_stereo/stereo_{variant}.engine``.
+    filtered : bool
+        Convert the engine's ``disp_sparse`` output instead of the dense
+        ``disparity`` (``stereo_method="tri_stereo_filtered"``).
     """
 
     def __init__(
         self,
         variant: str = "c64",
         engine_path: Optional[str] = None,
+        filtered: bool = False,
     ) -> None:
         self._variant = variant
+        self._filtered = filtered
         self._engine_path = (
             Path(engine_path) if engine_path else _resolve_checkpoint(variant, "engine")
         )
@@ -320,7 +420,8 @@ class TRIStereoTrtDepthPredictor:
 
         print(
             f"[TRIStereo-{self._variant.upper()}] Loaded TRT engine: {self._engine_path.name}"
-            f" (input: {self._model_h}x{self._model_w})"
+            f" (input: {self._model_h}x{self._model_w},"
+            f" output: {'disp_sparse' if self._filtered else 'disparity'})"
         )
 
     def predict(
@@ -382,16 +483,14 @@ class TRIStereoTrtDepthPredictor:
         torch.cuda.synchronize()
         t1 = time.perf_counter()
 
-        disp_np = disparity.cpu().numpy().reshape(mH, mW).clip(0, None)
-        del left_t, right_t, disparity, disparity_sparse, confidence
+        out = disparity_sparse if self._filtered else disparity
+        disp_np = out.cpu().numpy().reshape(mH, mW).clip(0, None)
+        del left_t, right_t, disparity, disparity_sparse, confidence, out
 
         fx_scaled = fx * (mW / W)
         depth_model = _disp_to_depth(disp_np, fx_scaled, baseline)
 
-        if (mH, mW) != (H, W):
-            depth = cv2.resize(depth_model, (W, H), interpolation=cv2.INTER_LINEAR)
-        else:
-            depth = depth_model
+        depth = _upsample(depth_model, (W, H), self._filtered)
 
         self._t_inference += t1 - t0
         self._n_calls += 1

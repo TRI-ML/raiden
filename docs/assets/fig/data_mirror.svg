@@ -1,0 +1,34 @@
+<figure class="rd-figure">
+<svg class="rd-fig" viewBox="0 0 960 230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The local data tree and its S3 mirror">
+<style>
+.rd-fig .bx{fill:var(--rd-panel);stroke:var(--rd-line-strong);stroke-width:1.1}
+.rd-fig .bx-d{fill:none;stroke:var(--rd-line-strong);stroke-width:1.1;stroke-dasharray:4 3}
+.rd-fig .bx-a{fill:var(--rd-panel);stroke:var(--rd-red);stroke-width:1.4}
+.rd-fig .t{font-family:var(--rd-display);font-weight:600;font-size:11.5px;fill:var(--rd-ink);letter-spacing:.05em}
+.rd-fig .m{font-family:var(--rd-mono);font-size:11px;fill:var(--rd-dim);letter-spacing:.04em}
+.rd-fig .m-i{font-family:var(--rd-mono);font-size:11px;fill:var(--rd-ink);letter-spacing:.04em}
+.rd-fig .m-a{font-family:var(--rd-mono);font-size:11px;fill:var(--rd-red);letter-spacing:.04em}
+.rd-fig .l{font-family:var(--rd-ui);font-size:13px;fill:var(--rd-text)}
+.rd-fig .l-d{font-family:var(--rd-ui);font-size:12.5px;fill:var(--rd-dim)}
+.rd-fig .ln{stroke:var(--rd-line-strong);stroke-width:1.1;fill:none}
+.rd-fig .ln-f{stroke:var(--rd-line);stroke-width:1;fill:none}
+.rd-fig .ln-a{stroke:var(--rd-red);stroke-width:1.4;fill:none}
+.rd-fig .tk{stroke:var(--rd-line-strong);stroke-width:1}
+.rd-fig .tk-a{stroke:var(--rd-red);stroke-width:1.6}
+.rd-fig .dot{fill:var(--rd-ink)} .rd-fig .dot-a{fill:var(--rd-red)}
+.rd-fig .arr{fill:var(--rd-line-strong)} .rd-fig .arr-a{fill:var(--rd-red)}
+.rd-fig .pt{font-family:var(--rd-display);font-weight:600;font-size:16.5px;fill:var(--rd-ink);letter-spacing:.04em}
+.rd-fig .pm{font-family:var(--rd-mono);font-size:12.5px;fill:var(--rd-dim);letter-spacing:.03em}
+.rd-fig .ps{font-family:var(--rd-mono);font-size:12.5px;fill:var(--rd-dim);letter-spacing:.03em}
+.rd-fig a:hover .bx{stroke:var(--rd-red);stroke-width:1.6} .rd-fig a:hover .pt,.rd-fig a:hover .t{fill:var(--rd-red)}
+.rd-fig a:hover .kl,.rd-fig a:hover .kd,.rd-fig a:hover .kt{fill:var(--rd-red)} .rd-fig a:hover .ic{stroke:var(--rd-red)} .rd-fig a:hover .ic .ic-f{fill:var(--rd-red)}
+.rd-fig .kt{font-family:var(--rd-display);font-weight:600;font-size:14px;fill:var(--rd-ink);letter-spacing:.05em}
+.rd-fig .kl{font-family:var(--rd-ui);font-size:17.5px;fill:var(--rd-text)}
+.rd-fig .km{font-family:var(--rd-mono);font-size:13.5px;fill:var(--rd-dim);letter-spacing:.03em}
+.rd-fig .kd{font-family:var(--rd-ui);font-size:15px;fill:var(--rd-dim)}
+.rd-fig .ic{fill:none;stroke:var(--rd-ink);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round} .rd-fig .ic .ic-f{fill:var(--rd-ink);stroke:none}
+</style>
+<defs><marker id="data_mirror-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0.5 L10 5 L0 9.5 z" class="arr"/></marker><marker id="data_mirror-aha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0.5 L10 5 L0 9.5 z" class="arr-a"/></marker></defs>
+<rect x="30" y="40" width="300" height="150" rx="3" class="bx"/><text x="180.0" y="95.0" class="t" text-anchor="middle">Local · data/</text><text x="180.0" y="112.0" class="m" text-anchor="middle">raw/&lt;task&gt;/0000/</text><text x="180.0" y="127.0" class="m" text-anchor="middle">rd convert → a LeRobot dataset</text><rect x="630" y="40" width="300" height="150" rx="3" class="bx"/><text x="780.0" y="95.0" class="t" text-anchor="middle">S3 · &lt;bucket&gt;/&lt;base&gt;/</text><text x="780.0" y="112.0" class="m" text-anchor="middle">raw/&lt;task&gt;/&lt;station&gt;_&lt;timestamp&gt;/</text><path d="M332 90 L628 90" class="ln" marker-end="url(#data_mirror-ah)"/><text x="480" y="80" class="m" text-anchor="middle">rd record --s3-bucket · rd upload</text><path d="M628 170 L332 170" class="ln" marker-end="url(#data_mirror-ah)"/><text x="480" y="160" class="m" text-anchor="middle">rd console · S  (sync)</text><text x="480.0" y="216" class="l-d" text-anchor="middle">RAIDEN_S3_BUCKET and RAIDEN_S3_BASE_PREFIX set the bucket and base once per station</text>
+</svg>
+</figure>
